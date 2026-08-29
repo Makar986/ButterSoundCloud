@@ -14,15 +14,23 @@ Fast, lightweight, native SoundCloud desktop client for Linux built with Rust an
 - 🛡️ **Session Auto-Sync**: Automatic extraction of browser sessions and cookies (Firefox, Floorp, LibreWolf, Zen, Chrome, Chromium, Brave).
 - 🔒 **Proxy Support**: Built-in SOCKS5 proxy support.
 
-## 🚀 Building & Running
+## 🚀 Installation & Running
 
-### Requirements
-- Rust (2024 edition or latest stable)
-- ALSA development libraries (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora/RHEL, `alsa-lib` on Arch)
-
-### Run
+### Option 1: Automatic Install (Recommended)
+This compiles the release binary and adds it to your application menu:
 ```bash
-cargo run --release
+./install.sh
+```
+
+### Option 2: Cargo Install
+```bash
+cargo install --path .
+```
+
+### Option 3: Manual Build
+```bash
+cargo build --release
+./target/release/butter_soundcloud
 ```
 
 ## 📦 License

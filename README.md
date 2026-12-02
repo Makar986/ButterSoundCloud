@@ -6,10 +6,12 @@ Fast, lightweight, native SoundCloud desktop client for Linux built with Rust an
 
 - ⚡ **Native Linux GUI**: Built using [Iced](https://github.com/iced-rs/iced) (GPU-accelerated, dark theme).
 - 🎵 **Full Playback Engine**: Seamless audio streaming powered by Rodio with seek bar, queue, volume control, repeat modes (All / One / Off), and shuffle.
-- 💾 **Audio Caching**: Automatically caches streamed tracks locally for zero-latency instant replay.
+- 💾 **Audio Caching & Local Import**: Automatically caches streamed tracks locally for zero-latency replay, plus supports importing local audio files for tracks.
+- 🎤 **Synced Lyrics & AI Transcription**: Automatic synced/plain lyrics via LRCLIB, manual `.lrc`/`.txt` import, and optional local transcription with `whisper.cpp`.
 - 🔍 **SoundCloud Search**: Instant search for tracks, artists, and albums.
 - 📑 **Playlists & Likes**: Sync your SoundCloud playlists and liked tracks.
-- 🖱️ **Context Menu**: Right-click on any track to open on SoundCloud, add to playlists/likes, or remove.
+- 🖱️ **Context Menu**: Right-click on any track to open on SoundCloud, add to playlists/likes, import local audio, or remove.
+- ⚙️ **Persistent Settings**: Automatically saves volume, playback modes, language, proxy configuration, and session credentials.
 - 🌐 **Bilingual Interface**: Support for English and Russian (Русский).
 - 🛡️ **Session Auto-Sync**: Automatic extraction of browser sessions and cookies (Firefox, Floorp, LibreWolf, Zen, Chrome, Chromium, Brave).
 - 🔒 **Proxy Support**: Built-in SOCKS5 proxy support.
@@ -30,10 +32,10 @@ curl -sSL https://raw.githubusercontent.com/Makar986/ButterSoundCloud/main/insta
 ### 🛠️ Manual Installation
 
 #### 1. Requirements
-Make sure you have Rust and ALSA development headers installed:
-- **Arch / Manjaro**: `sudo pacman -S rust alsa-lib`
-- **Ubuntu / Debian**: `sudo apt install cargo libasound2-dev pkg-config`
-- **Fedora**: `sudo dnf install cargo alsa-lib-devel`
+Make sure you have Rust, `ffmpeg` (required for SoundCloud audio streams), and ALSA development headers installed:
+- **Arch / Manjaro**: `sudo pacman -S rust alsa-lib ffmpeg`
+- **Ubuntu / Debian**: `sudo apt install cargo libasound2-dev pkg-config ffmpeg`
+- **Fedora**: `sudo dnf install cargo alsa-lib-devel ffmpeg`
 
 #### 2. Clone & Install
 ```bash

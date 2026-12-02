@@ -1,14 +1,19 @@
 mod audio;
 mod soundcloud;
 mod audio_cache;
+mod config;
+mod lyrics;
+
+use lyrics::{fetch_lyrics, search_lyrics_variants, LyricsData, LyricsState, LyricsVariant};
 
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, pick_list, row, scrollable, slider, stack, text, text_input, Space,
+    button, checkbox, column, container, mouse_area, pick_list, row, scrollable, slider, text, text_input, Space,
 };
 use iced::{Alignment, Element, Length, Point, Subscription, Task, Theme};
 use audio::player::AudioPlayer;
 use soundcloud::{SoundCloudClient, SoundCloudTrack, SoundCloudPlaylist, SoundCloudUserProfile, BrowserAuthSession};
 use audio_cache::AudioCache;
+use config::{AppConfig, AppLanguage, RepeatMode};
 use std::sync::Arc;
 use bytes::Bytes;
 use std::time::{Duration, Instant};
@@ -37,57 +42,6 @@ pub enum NavTab {
     Likes,
     Profile,
     Settings,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AppLanguage {
-    #[default]
-    Russian,
-    English,
-}
-
-impl AppLanguage {
-    pub const ALL: [AppLanguage; 2] = [
-        AppLanguage::Russian,
-        AppLanguage::English,
-    ];
-}
-
-impl std::fmt::Display for AppLanguage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AppLanguage::Russian => write!(f, "Русский"),
-            AppLanguage::English => write!(f, "English"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepeatMode {
-    Off,
-    All,
-    One,
-}
-
-impl RepeatMode {
-    pub fn next(self) -> Self {
-        match self {
-            RepeatMode::Off => RepeatMode::All,
-            RepeatMode::All => RepeatMode::One,
-            RepeatMode::One => RepeatMode::Off,
-        }
-    }
-
-    pub fn label(self, lang: AppLanguage) -> &'static str {
-        match (self, lang) {
-            (RepeatMode::Off, AppLanguage::Russian) => "🔁 Выкл",
-            (RepeatMode::Off, AppLanguage::English) => "🔁 Off",
-            (RepeatMode::All, AppLanguage::Russian) => "🔁 Все (Очередь)",
-            (RepeatMode::All, AppLanguage::English) => "🔁 All (Queue)",
-            (RepeatMode::One, AppLanguage::Russian) => "🔂 1 трек",
-            (RepeatMode::One, AppLanguage::English) => "🔂 1 Track",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +142,7 @@ pub struct ContextMenuState {
 }
 
 struct App {
+    config: AppConfig,
     player: Arc<AudioPlayer>,
     soundcloud: Arc<SoundCloudClient>,
     audio_cache: Arc<AudioCache>,
@@ -231,6 +186,16 @@ struct App {
     proxy_enabled: bool,
     proxy_url: String,
     settings_saved_msg: Option<String>,
+
+    show_lyrics: bool,
+    show_lyrics_settings: bool,
+    lyrics_search_query: String,
+    is_searching_lyrics: bool,
+    is_generating_ai_lyrics: bool,
+    ai_lyrics_status: Option<String>,
+    lyrics_state: LyricsState,
+    lyrics_cache: std::collections::HashMap<String, LyricsData>,
+    active_lyrics_line: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +229,11 @@ pub enum Message {
     ContextMenuUnlikeTrack(SoundCloudTrack, TrackContextSource),
     ContextMenuAddToPlaylist(SoundCloudTrack, usize),
     ContextMenuRemoveFromPlaylist(usize),
+    ContextMenuImportTrack(SoundCloudTrack),
+    ContextMenuRemoveImport(SoundCloudTrack),
+    TrackImported(Result<(SoundCloudTrack, Bytes, Option<u64>, String), String>),
+    ToggleTrackLike(SoundCloudTrack),
+    CurrentTrackLikeToggled,
     TrackLikeToggled(Result<(u64, bool), String>),
     
     PlayTrackFrom(SoundCloudTrack, ActiveQueueSource),
@@ -276,6 +246,21 @@ pub enum Message {
     ToggleShuffle,
     SeekPosition(f32),
     Tick,
+
+    ToggleLyrics,
+    CloseLyrics,
+    ReloadLyrics,
+    ToggleLyricsSettings,
+    SelectLyricsVariant(usize),
+    LyricsSearchInputChanged(String),
+    SubmitLyricsSearch,
+    LyricsSearchResultsReceived(Result<Vec<LyricsVariant>, String>),
+    OpenLyricsFileDialog,
+    LyricsFileImported(Result<LyricsVariant, String>),
+    GenerateAiLyrics,
+    AiLyricsGenerated(Result<LyricsVariant, String>),
+    LyricsLoaded(Result<LyricsData, String>),
+    Noop,
     
     UserIdChanged(String),
     OAuthTokenChanged(String),
@@ -302,21 +287,31 @@ impl Default for App {
 
         let soundcloud = Arc::new(SoundCloudClient::new());
         let audio_cache = Arc::new(AudioCache::new());
+        let config = AppConfig::load();
         
         let browser_session = SoundCloudClient::extract_browser_session();
-        let default_user_id = "1343604030".to_string();
-        let default_oauth = browser_session.oauth_token.clone().unwrap_or_else(|| "2-329470-1343604030-TBfJQkUM7AogH".to_string());
+        let user_id = if !config.user_id.trim().is_empty() {
+            config.user_id.clone()
+        } else {
+            "1343604030".to_string()
+        };
+        let oauth_token = if !config.oauth_token.trim().is_empty() {
+            config.oauth_token.clone()
+        } else {
+            browser_session.oauth_token.clone().unwrap_or_default()
+        };
 
-        player.set_volume(0.85);
+        player.set_volume(config.volume);
 
         Self {
+            config: config.clone(),
             player,
             soundcloud,
             audio_cache,
             current_tab: NavTab::Playlists,
-            language: AppLanguage::Russian,
-            user_id: default_user_id,
-            oauth_token: default_oauth,
+            language: config.language,
+            user_id,
+            oauth_token,
             browser_session,
             profile: None,
             user_playlists: Vec::new(),
@@ -336,14 +331,23 @@ impl Default for App {
             active_queue_source: None,
             is_playing: false,
             is_loading: false,
-            volume: 0.85,
+            volume: config.volume,
             playback_status: "Ожидание выбора трека".to_string(),
-            repeat_mode: RepeatMode::All,
-            shuffle_mode: false,
+            repeat_mode: config.repeat_mode,
+            shuffle_mode: config.shuffle_mode,
             current_pos_secs: 0.0,
-            proxy_enabled: false,
-            proxy_url: "socks5h://127.0.0.1:12334".to_string(),
+            proxy_enabled: config.proxy_enabled,
+            proxy_url: config.proxy_url,
             settings_saved_msg: None,
+            show_lyrics: false,
+            show_lyrics_settings: false,
+            lyrics_search_query: String::new(),
+            is_searching_lyrics: false,
+            is_generating_ai_lyrics: false,
+            ai_lyrics_status: None,
+            lyrics_state: LyricsState::None,
+            lyrics_cache: std::collections::HashMap::new(),
+            active_lyrics_line: None,
         }
     }
 }
@@ -370,6 +374,7 @@ impl App {
         let user_id = app.user_id.clone();
         let client = app.soundcloud.clone();
         let proxy = if app.proxy_enabled { Some(app.proxy_url.clone()) } else { None };
+        let oauth = if !app.oauth_token.trim().is_empty() { Some(app.oauth_token.clone()) } else { None };
 
         println!("[BOOT] Автозагрузка плейлистов и профиля SoundCloud (ID: {})...", user_id);
 
@@ -377,7 +382,15 @@ impl App {
             let c = client.clone();
             let u = user_id.clone();
             let p = proxy.clone();
-            Task::perform(async move { c.fetch_user_profile(&u, p).await }, Message::ProfileLoaded)
+            let tok = oauth.clone();
+            Task::perform(async move {
+                if let Some(token) = tok {
+                    if let Ok(me) = c.fetch_me(&token, p.clone()).await {
+                        return Ok(me);
+                    }
+                }
+                c.fetch_user_profile(&u, p).await
+            }, Message::ProfileLoaded)
         };
 
         let t_playlists = {
@@ -423,6 +436,18 @@ impl App {
         self.apply_sorting(&raw)
     }
 
+    fn apply_imported_overrides(&self, tracks: &mut [SoundCloudTrack]) {
+        for t in tracks.iter_mut() {
+            let id_str = t.id.to_string();
+            if self.audio_cache.is_imported(&id_str) {
+                if let Some(dur) = self.audio_cache.get_imported_duration(&id_str) {
+                    t.duration = dur;
+                }
+                t.is_snipped = false;
+            }
+        }
+    }
+
     fn apply_sorting(&self, tracks: &[SoundCloudTrack]) -> Vec<SoundCloudTrack> {
         let mut sorted = tracks.to_vec();
         match self.sort_mode {
@@ -455,6 +480,7 @@ impl App {
                 let user_id = self.user_id.clone();
                 let client = self.soundcloud.clone();
                 let proxy = if self.proxy_enabled { Some(self.proxy_url.clone()) } else { None };
+                let oauth = if !self.oauth_token.trim().is_empty() { Some(self.oauth_token.clone()) } else { None };
 
                 println!("[SYNC] Синхронизация аккаунта SoundCloud (ID: {})...", user_id);
 
@@ -462,7 +488,15 @@ impl App {
                     let c = client.clone();
                     let u = user_id.clone();
                     let p = proxy.clone();
-                    Task::perform(async move { c.fetch_user_profile(&u, p).await }, Message::ProfileLoaded)
+                    let tok = oauth.clone();
+                    Task::perform(async move {
+                        if let Some(token) = tok {
+                            if let Ok(me) = c.fetch_me(&token, p.clone()).await {
+                                return Ok(me);
+                            }
+                        }
+                        c.fetch_user_profile(&u, p).await
+                    }, Message::ProfileLoaded)
                 };
 
                 let t_playlists = {
@@ -483,25 +517,34 @@ impl App {
             }
             Message::ProfileLoaded(Ok(profile)) => {
                 self.is_syncing = false;
-                println!("[SYNC SUCCESS] Профиль: {} (Likes: {}, Playlists: {})", profile.username, profile.likes_count, profile.playlist_likes_count);
+                println!("[SYNC SUCCESS] Профиль: {} (ID: {}, Likes: {}, Playlists: {})", profile.username, profile.id, profile.likes_count, profile.playlist_likes_count);
+                if profile.id != 0 && self.user_id != profile.id.to_string() {
+                    self.user_id = profile.id.to_string();
+                    self.config.user_id = self.user_id.clone();
+                    let _ = self.config.save();
+                }
                 self.profile = Some(profile);
             }
             Message::ProfileLoaded(Err(e)) => {
                 self.is_syncing = false;
                 eprintln!("[SYNC ERROR] Ошибка профиля: {}", e);
             }
-            Message::PlaylistsLoaded(Ok(playlists)) => {
+            Message::PlaylistsLoaded(Ok(mut playlists)) => {
                 self.is_syncing = false;
                 println!("[SYNC SUCCESS] Загружено {} плейлистов с SoundCloud", playlists.len());
+                for pl in &mut playlists {
+                    self.apply_imported_overrides(&mut pl.tracks);
+                }
                 self.user_playlists = playlists;
             }
             Message::PlaylistsLoaded(Err(e)) => {
                 self.is_syncing = false;
                 eprintln!("[SYNC ERROR] Ошибка плейлистов: {}", e);
             }
-            Message::LikesLoaded(Ok(likes)) => {
+            Message::LikesLoaded(Ok(mut likes)) => {
                 self.is_syncing = false;
                 println!("[SYNC SUCCESS] Загружено {} лайков с SoundCloud", likes.len());
+                self.apply_imported_overrides(&mut likes);
                 self.user_likes = likes;
             }
             Message::LikesLoaded(Err(e)) => {
@@ -529,9 +572,10 @@ impl App {
                 self.selected_playlist_idx = None;
                 self.playlist_tracks.clear();
             }
-            Message::PlaylistTracksLoaded(Ok(tracks)) => {
+            Message::PlaylistTracksLoaded(Ok(mut tracks)) => {
                 self.is_loading_playlist = false;
                 println!("[PLAYLIST READY] Загружено {} треков плейлиста", tracks.len());
+                self.apply_imported_overrides(&mut tracks);
                 self.playlist_tracks = tracks;
             }
             Message::PlaylistTracksLoaded(Err(e)) => {
@@ -571,6 +615,19 @@ impl App {
             Message::ToggleAddSubmenu => {
                 if let Some(ref mut menu) = self.context_menu {
                     menu.show_add_menu = !menu.show_add_menu;
+                }
+            }
+            Message::ToggleTrackLike(track) => {
+                let is_in_likes = self.user_likes.iter().any(|t| t.id == track.id);
+                if is_in_likes {
+                    return self.update(Message::ContextMenuUnlikeTrack(track, TrackContextSource::Likes { track_idx: 0 }));
+                } else {
+                    return self.update(Message::ContextMenuLikeTrack(track));
+                }
+            }
+            Message::CurrentTrackLikeToggled => {
+                if let Some(ref cur) = self.current_track {
+                    return self.update(Message::ToggleTrackLike(cur.raw_track.clone()));
                 }
             }
             Message::ContextMenuLikeTrack(track) => {
@@ -639,18 +696,80 @@ impl App {
                     }
                 }
             }
+            Message::ContextMenuImportTrack(track) => {
+                self.context_menu = None;
+                self.playback_status = format!("Выбор файла для замены трека '{}'...", track.title);
+                return Task::perform(
+                    pick_and_import_track(track),
+                    Message::TrackImported,
+                );
+            }
+            Message::ContextMenuRemoveImport(track) => {
+                self.context_menu = None;
+                let track_id_str = track.id.to_string();
+                self.audio_cache.remove_imported(&track_id_str);
+                self.playback_status = format!("Локальная замена для '{}' удалена", track.title);
+            }
+            Message::TrackImported(Ok((track, bytes, duration_ms, filename))) => {
+                let track_id_str = track.id.to_string();
+                self.audio_cache.save_imported(&track_id_str, &bytes, duration_ms, &filename);
+
+                let dur_to_set = duration_ms
+                    .or_else(|| self.audio_cache.get_imported_duration(&track_id_str))
+                    .unwrap_or(track.duration);
+
+                for t in &mut self.playlist_tracks {
+                    if t.id == track.id {
+                        t.duration = dur_to_set;
+                        t.is_snipped = false;
+                    }
+                }
+                for t in &mut self.user_likes {
+                    if t.id == track.id {
+                        t.duration = dur_to_set;
+                        t.is_snipped = false;
+                    }
+                }
+                for t in &mut self.search_results {
+                    if t.id == track.id {
+                        t.duration = dur_to_set;
+                        t.is_snipped = false;
+                    }
+                }
+
+                println!("[IMPORT SUCCESS] Трек '{}' (ID: {}) заменен на '{}' ({} байт)", track.title, track.id, filename, bytes.len());
+                self.playback_status = format!("✔ Трек '{}' успешно заменен на '{}'!", track.title, filename);
+
+                let mut play_track = track.clone();
+                play_track.duration = dur_to_set;
+                play_track.is_snipped = false;
+                let source = self.active_queue_source.unwrap_or(ActiveQueueSource::Playlist);
+                return self.update(Message::PlayTrackFrom(play_track, source));
+            }
+            Message::TrackImported(Err(e)) => {
+                if e != "Выбор файла отменен" {
+                    eprintln!("[IMPORT ERROR] {}", e);
+                    self.playback_status = format!("Ошибка импорта: {}", e);
+                } else {
+                    self.playback_status = "Выбор файла отменен".to_string();
+                }
+            }
             Message::TrackLikeToggled(Ok((track_id, is_liked))) => {
                 if is_liked {
                     println!("[SOUNDCLOUD] ✔ Трек #{} успешно синхронизирован с SoundCloud", track_id);
-                    self.playback_status = format!("✔ Трек добавлен в Любимые и синхронизирован с SoundCloud!");
+                    self.playback_status = "✔ Трек добавлен в Любимые на SoundCloud!".to_string();
                 } else {
                     println!("[SOUNDCLOUD] ✔ Трек #{} удален из SoundCloud", track_id);
-                    self.playback_status = format!("✔ Трек удален из Любимых на SoundCloud");
+                    self.playback_status = "✔ Трек удален из Любимых на SoundCloud".to_string();
                 }
             }
             Message::TrackLikeToggled(Err(e)) => {
                 eprintln!("[SOUNDCLOUD ERROR] Ошибка синхронизации с SoundCloud: {}", e);
-                self.playback_status = "✔ Трек сохранен в Любимые локально в плеере".to_string();
+                if e.contains("403") || e.contains("DataDome") {
+                    self.playback_status = "⚠️ DataDome: откройте soundcloud.com в браузере для обновления сессии".to_string();
+                } else {
+                    self.playback_status = format!("Ошибка синхронизации: {}", e);
+                }
             }
             Message::SortModeChanged(mode) => {
                 self.sort_mode = mode;
@@ -675,9 +794,10 @@ impl App {
                     );
                 }
             }
-            Message::SearchResultsReceived(Ok(results)) => {
+            Message::SearchResultsReceived(Ok(mut results)) => {
                 self.is_searching = false;
                 println!("[SEARCH SUCCESS] Получено {} треков с SoundCloud", results.len());
+                self.apply_imported_overrides(&mut results);
                 self.search_results = results;
             }
             Message::SearchResultsReceived(Err(e)) => {
@@ -685,12 +805,20 @@ impl App {
                 eprintln!("[SEARCH ERROR] {}", e);
                 self.playback_status = format!("Ошибка поиска: {}", e);
             }
-            Message::PlayTrackFrom(track, source) => {
+            Message::PlayTrackFrom(mut track, source) => {
                 self.active_queue_source = Some(source);
+                let track_id_str = track.id.to_string();
+                let is_imported = self.audio_cache.is_imported(&track_id_str);
+                if is_imported {
+                    if let Some(dur) = self.audio_cache.get_imported_duration(&track_id_str) {
+                        track.duration = dur;
+                    }
+                    track.is_snipped = false;
+                }
                 let duration_secs = (track.duration as f32) / 1000.0;
                 
                 let track_info = PlayingTrackInfo {
-                    id: track.id.to_string(),
+                    id: track_id_str,
                     title: track.title.clone(),
                     artist: track.artist.clone(),
                     duration_secs,
@@ -700,62 +828,163 @@ impl App {
                 self.current_track = Some(track_info.clone());
                 self.current_pos_secs = 0.0;
                 self.is_loading = true;
-                self.playback_status = format!("Загрузка: {} - {}...", track_info.artist, track_info.title);
+                
+                let is_restricted = track.is_region_restricted();
+                if is_restricted && !is_imported {
+                    self.playback_status = format!("Регион-блок: скачивание полной версии '{}' через прокси...", track_info.title);
+                } else {
+                    self.playback_status = format!("Загрузка: {} - {}...", track_info.artist, track_info.title);
+                }
 
                 let client = self.soundcloud.clone();
                 let cache = self.audio_cache.clone();
-                let proxy = if self.proxy_enabled { Some(self.proxy_url.clone()) } else { None };
+                let proxy_enabled = self.proxy_enabled;
+                let proxy_url = self.proxy_url.clone();
+                
+                let configured_proxy = if proxy_enabled {
+                    Some(proxy_url.clone())
+                } else if !proxy_url.trim().is_empty() {
+                    Some(proxy_url.clone())
+                } else {
+                    None
+                };
 
-                println!("[TRACK PLAY] Воспроизведение трека: '{}' (ID: {})", track_info.title, track_info.id);
+                println!("[TRACK PLAY] Воспроизведение трека: '{}' (ID: {}, Заменен: {}, Регион-блок: {})", track_info.title, track_info.id, is_imported, is_restricted);
 
                 return Task::perform(
                     async move {
+                        // 1. Проверяем кэш
                         if let Some(cached_bytes) = cache.get_cached(&track_info.id) {
-                            println!("[CACHE HIT] ✔ Трек '{}' загружен из кэша (0 мс, {} байт)", track_info.title, cached_bytes.len());
-                            return Ok((track_info, cached_bytes));
+                            if !is_imported && is_restricted && configured_proxy.is_some() && cache.is_cached_short(&track_info.id) {
+                                println!("[CACHE BYPASS] Трек '{}' в кэше — 30-секундный сниппет. Пробуем скачать полную версию...", track_info.title);
+                            } else {
+                                let mut final_info = track_info.clone();
+                                if let Some(imported_dur) = cache.get_imported_duration(&track_info.id) {
+                                    final_info.duration_secs = (imported_dur as f32) / 1000.0;
+                                }
+                                println!("[CACHE HIT] ✔ Трек '{}' загружен из кэша (0 мс, {} байт)", final_info.title, cached_bytes.len());
+                                return Ok((final_info, cached_bytes));
+                            }
                         }
 
-                        let stream_url = client.get_stream_url(&track, proxy.clone()).await?;
-                        let (info, bytes) = download_audio_bytes(stream_url, track_info, proxy).await?;
-                        cache.save_to_cache(&info.id, &bytes);
-                        println!("[CACHE SAVE] ✔ Трек '{}' сохранен в кэш", info.title);
-                        Ok((info, bytes))
+                        // 2. Обработка регионального ограничения (30 сек)
+                        let mut active_track = track.clone();
+                        let mut used_proxy = if proxy_enabled { Some(proxy_url.clone()) } else { None };
+
+                        if is_restricted {
+                            println!("[REGION BYPASS] Трек '{}' ограничен в регионе (30 сек)!", track.title);
+                            if let Some(ref p_url) = configured_proxy {
+                                println!("[REGION BYPASS] Попытка получить полную версию через прокси {}...", p_url);
+                                match client.fetch_track_details(track.id, Some(p_url.clone())).await {
+                                    Ok(full) => {
+                                        println!("[REGION BYPASS] ✔ Получены данные трека: длительность {} сек (было {} сек)", full.duration / 1000, track.duration / 1000);
+                                        if full.duration > 35_000 || !full.is_region_restricted() {
+                                            active_track = full;
+                                            used_proxy = Some(p_url.clone());
+                                        }
+                                    }
+                                    Err(e) => {
+                                        eprintln!("[REGION BYPASS ВНИМАНИЕ] Ошибка получения через прокси: {}. Попытка воспроизведения превью.", e);
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Получение ссылки на поток
+                        let stream_url = match client.get_stream_url(&active_track, used_proxy.clone()).await {
+                            Ok(url) => url,
+                            Err(e) => {
+                                if used_proxy.is_some() && is_restricted {
+                                    println!("[STREAM RETRY] Попытка получить превью без прокси...");
+                                    client.get_stream_url(&track, None).await?
+                                } else {
+                                    return Err(e);
+                                }
+                            }
+                        };
+
+                        // 4. Скачивание аудио
+                        let mut updated_info = track_info.clone();
+                        updated_info.duration_secs = (active_track.duration as f32) / 1000.0;
+                        updated_info.raw_track = active_track.clone();
+
+                        let (final_info, bytes) = download_audio_bytes(stream_url, updated_info, used_proxy).await?;
+                        
+                        // 5. Сохранение в кэш
+                        cache.save_to_cache(&final_info.id, &bytes);
+                        println!("[CACHE SAVE] ✔ Трек '{}' ({} байт, {:.1} сек) сохранен в кэш", final_info.title, bytes.len(), final_info.duration_secs);
+                        
+                        Ok((final_info, bytes))
                     },
                     Message::TrackDownloaded,
                 );
             }
-            Message::TrackDownloaded(Ok((info, bytes))) => {
-                println!("[AUDIO SUCCESS] Получено {} байт для '{}'", bytes.len(), info.title);
+            Message::TrackDownloaded(Ok((mut info, bytes))) => {
                 self.is_loading = false;
-                if let Err(e) = self.player.play_bytes(bytes) {
-                    eprintln!("[AUDIO ENGINE ERROR] {}", e);
-                    self.playback_status = format!("Ошибка воспроизведения: {}", e);
-                    self.is_playing = false;
-                } else {
-                    println!("[AUDIO ENGINE] Воспроизведение запущено: {} - {}", info.artist, info.title);
-                    self.is_playing = true;
-                    self.player.set_volume(self.volume);
-                    self.current_pos_secs = 0.0;
-                    self.playback_status = format!("Играет: {} - {}", info.artist, info.title);
+                match self.player.play_bytes(bytes) {
+                    Ok(actual_duration) => {
+                        let actual_secs = actual_duration.as_secs_f32();
+                        if actual_secs > 0.0 {
+                            info.duration_secs = actual_secs;
+                        }
+                        println!("[AUDIO SUCCESS] Декодировано для '{}' (длительность: {:.1} сек)", info.title, info.duration_secs);
+                        self.current_track = Some(info.clone());
+                        println!("[AUDIO ENGINE] Воспроизведение запущено: {} - {}", info.artist, info.title);
+                        self.is_playing = true;
+                        self.player.set_volume(self.volume);
+                        self.current_pos_secs = 0.0;
+                        self.playback_status = format!("Играет: {} - {}", info.artist, info.title);
+
+                        if self.show_lyrics {
+                            let track_id = info.id.clone();
+                            if let Some(cached) = self.lyrics_cache.get(&track_id) {
+                                self.lyrics_state = LyricsState::Found(cached.clone());
+                                self.active_lyrics_line = None;
+                            } else if let Some(disk_lyrics) = LyricsData::load_from_disk(&track_id) {
+                                self.lyrics_cache.insert(track_id, disk_lyrics.clone());
+                                self.lyrics_state = LyricsState::Found(disk_lyrics);
+                                self.active_lyrics_line = None;
+                            } else {
+                                self.lyrics_state = LyricsState::Loading {
+                                    title: info.title.clone(),
+                                    artist: info.artist.clone(),
+                                };
+                                self.active_lyrics_line = None;
+                                let title = info.title.clone();
+                                let artist = info.artist.clone();
+                                let duration = Some(info.duration_secs);
+                                let proxy = if self.proxy_enabled { Some(self.proxy_url.clone()) } else { None };
+                                return Task::perform(
+                                    async move {
+                                        fetch_lyrics(&title, &artist, duration, proxy).await
+                                    },
+                                    Message::LyricsLoaded,
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[AUDIO ENGINE ERROR] {}", e);
+                        self.playback_status = format!("Ошибка воспроизведения: {}", e);
+                        self.is_playing = false;
+                    }
                 }
             }
             Message::TrackDownloaded(Err(e)) => {
                 eprintln!("[STREAM ERROR] {}", e);
                 self.is_loading = false;
                 self.is_playing = false;
-                self.playback_status = format!("Ошибка загрузки аудио: {}", e);
+                self.playback_status = format!("Ошибка загрузки аудио: {}. (ПКМ -> Импортировать трек для замены)", e);
             }
             Message::TogglePlayPause => {
                 if self.is_playing {
                     self.player.pause();
                     self.is_playing = false;
-                    self.playback_status = "Пауза".to_string();
+                    println!("[AUDIO ENGINE] Пауза");
                 } else {
                     self.player.resume();
                     self.is_playing = true;
-                    if let Some(ref t) = self.current_track {
-                        self.playback_status = format!("Играет: {} - {}", t.artist, t.title);
-                    }
+                    println!("[AUDIO ENGINE] Возобновление");
                 }
             }
             Message::NextTrack => {
@@ -797,14 +1026,20 @@ impl App {
             Message::VolumeChanged(val) => {
                 self.volume = val;
                 self.player.set_volume(val);
+                self.config.volume = val;
+                let _ = self.config.save();
                 println!("[AUDIO ENGINE] Громкость: {:.0}%", val * 100.0);
             }
             Message::CycleRepeatMode => {
                 self.repeat_mode = self.repeat_mode.next();
+                self.config.repeat_mode = self.repeat_mode;
+                let _ = self.config.save();
                 println!("[AUDIO MODE] Режим повтора: {:?}", self.repeat_mode);
             }
             Message::ToggleShuffle => {
                 self.shuffle_mode = !self.shuffle_mode;
+                self.config.shuffle_mode = self.shuffle_mode;
+                let _ = self.config.save();
                 println!("[AUDIO MODE] Перемешивание: {}", self.shuffle_mode);
             }
             Message::SeekPosition(val) => {
@@ -843,10 +1078,291 @@ impl App {
                             }
                         }
                     }
+
+                    if self.show_lyrics && !self.show_lyrics_settings {
+                        if let LyricsState::Found(ref data) = self.lyrics_state {
+                            if data.is_synced() && !data.lines().is_empty() {
+                                let lines = data.lines();
+                                let active_idx = lines.iter().rposition(|l| l.time_secs <= self.current_pos_secs);
+                                if active_idx != self.active_lyrics_line {
+                                    self.active_lyrics_line = active_idx;
+                                    if let Some(idx) = active_idx {
+                                        let total = (lines.len() as f32).max(1.0);
+                                        let target_offset = ((idx as f32 - 3.0) / total).clamp(0.0, 1.0);
+                                        return iced::widget::operation::snap_to(
+                                            iced::widget::Id::new("lyrics_scroll"),
+                                            iced::widget::operation::RelativeOffset {
+                                                x: None,
+                                                y: Some(target_offset),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            Message::ToggleLyrics => {
+                self.show_lyrics = !self.show_lyrics;
+                if self.show_lyrics {
+                    if let Some(ref cur) = self.current_track {
+                        let track_id = cur.id.clone();
+                        if let Some(cached) = self.lyrics_cache.get(&track_id) {
+                            self.lyrics_state = LyricsState::Found(cached.clone());
+                            self.active_lyrics_line = None;
+                        } else if let Some(disk_lyrics) = LyricsData::load_from_disk(&track_id) {
+                            self.lyrics_cache.insert(track_id, disk_lyrics.clone());
+                            self.lyrics_state = LyricsState::Found(disk_lyrics);
+                            self.active_lyrics_line = None;
+                        } else {
+                            self.lyrics_state = LyricsState::Loading {
+                                title: cur.title.clone(),
+                                artist: cur.artist.clone(),
+                            };
+                            self.active_lyrics_line = None;
+                            let title = cur.title.clone();
+                            let artist = cur.artist.clone();
+                            let duration = Some(cur.duration_secs);
+                            let proxy = if self.proxy_enabled { Some(self.proxy_url.clone()) } else { None };
+                            return Task::perform(
+                                async move {
+                                    fetch_lyrics(&title, &artist, duration, proxy).await
+                                },
+                                Message::LyricsLoaded,
+                            );
+                        }
+                    } else {
+                        self.lyrics_state = LyricsState::None;
+                    }
+                }
+            }
+            Message::CloseLyrics => {
+                self.show_lyrics = false;
+            }
+            Message::ReloadLyrics => {
+                if let Some(ref cur) = self.current_track {
+                    let track_id = cur.id.clone();
+                    self.lyrics_cache.remove(&track_id);
+                    LyricsData::delete_from_disk(&track_id);
+                    self.lyrics_state = LyricsState::Loading {
+                        title: cur.title.clone(),
+                        artist: cur.artist.clone(),
+                    };
+                    self.active_lyrics_line = None;
+                    let title = cur.title.clone();
+                    let artist = cur.artist.clone();
+                    let duration = Some(cur.duration_secs);
+                    let proxy = if self.proxy_enabled { Some(self.proxy_url.clone()) } else { None };
+                    return Task::perform(
+                        async move {
+                            fetch_lyrics(&title, &artist, duration, proxy).await
+                        },
+                        Message::LyricsLoaded,
+                    );
+                }
+            }
+            Message::ToggleLyricsSettings => {
+                self.show_lyrics_settings = !self.show_lyrics_settings;
+                if self.show_lyrics_settings && self.lyrics_search_query.is_empty() {
+                    if let Some(ref cur) = self.current_track {
+                        self.lyrics_search_query = format!("{} {}", cur.artist, cur.title);
+                    }
+                }
+            }
+            Message::SelectLyricsVariant(idx) => {
+                if let LyricsState::Found(ref mut data) = self.lyrics_state {
+                    if idx < data.variants.len() {
+                        data.current_variant_idx = idx;
+                        self.active_lyrics_line = None;
+                        self.show_lyrics_settings = false;
+                        if let Some(ref cur) = self.current_track {
+                            self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                            let _ = data.save_to_disk(&cur.id);
+                        }
+                    }
+                }
+            }
+            Message::LyricsSearchInputChanged(q) => {
+                self.lyrics_search_query = q;
+            }
+            Message::SubmitLyricsSearch => {
+                let q = self.lyrics_search_query.trim().to_string();
+                if !q.is_empty() {
+                    self.is_searching_lyrics = true;
+                    let proxy = if self.proxy_enabled { Some(self.proxy_url.clone()) } else { None };
+                    return Task::perform(
+                        async move {
+                            search_lyrics_variants(&q, proxy).await
+                        },
+                        Message::LyricsSearchResultsReceived,
+                    );
+                }
+            }
+            Message::LyricsSearchResultsReceived(res) => {
+                self.is_searching_lyrics = false;
+                match res {
+                    Ok(new_vars) => {
+                        if let LyricsState::Found(ref mut data) = self.lyrics_state {
+                            for nv in new_vars {
+                                let is_dup = data.variants.iter().any(|existing| {
+                                    (nv.id.is_some() && existing.id == nv.id)
+                                        || (existing.lines.len() == nv.lines.len()
+                                            && existing.title.to_lowercase() == nv.title.to_lowercase()
+                                            && existing.artist.to_lowercase() == nv.artist.to_lowercase())
+                                });
+                                if !is_dup {
+                                    data.variants.push(nv);
+                                }
+                            }
+                            if let Some(ref cur) = self.current_track {
+                                self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                                let _ = data.save_to_disk(&cur.id);
+                            }
+                        } else if !new_vars.is_empty() {
+                            let data = LyricsData::new(new_vars);
+                            if let Some(ref cur) = self.current_track {
+                                self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                                let _ = data.save_to_disk(&cur.id);
+                            }
+                            self.lyrics_state = LyricsState::Found(data);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[LYRICS SEARCH ERROR] {}", e);
+                    }
+                }
+            }
+            Message::OpenLyricsFileDialog => {
+                return Task::perform(
+                    async move {
+                        let dialog = rfd::AsyncFileDialog::new()
+                            .set_title("Выберите файл текста песни (.lrc или .txt)")
+                            .add_filter("Файлы текстов (.lrc, .txt)", &["lrc", "txt"]);
+                        if let Some(handle) = dialog.pick_file().await {
+                            let name = handle.file_name();
+                            let bytes = handle.read().await;
+                            if let Ok(content) = String::from_utf8(bytes) {
+                                lyrics::parse_imported_lyrics(&content, &name)
+                            } else {
+                                Err("Файл не в кодировке UTF-8".to_string())
+                            }
+                        } else {
+                            Err("Выбор файла отменен".to_string())
+                        }
+                    },
+                    Message::LyricsFileImported,
+                );
+            }
+            Message::LyricsFileImported(res) => {
+                match res {
+                    Ok(var) => {
+                        println!("[LYRICS IMPORT] Загружен файл текста: {}", var.title);
+                        if let LyricsState::Found(ref mut data) = self.lyrics_state {
+                            data.variants.insert(0, var);
+                            data.current_variant_idx = 0;
+                            self.active_lyrics_line = None;
+                            self.show_lyrics_settings = false;
+                            if let Some(ref cur) = self.current_track {
+                                self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                                let _ = data.save_to_disk(&cur.id);
+                            }
+                        } else {
+                            let data = LyricsData::new(vec![var]);
+                            if let Some(ref cur) = self.current_track {
+                                self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                                let _ = data.save_to_disk(&cur.id);
+                            }
+                            self.lyrics_state = LyricsState::Found(data);
+                            self.active_lyrics_line = None;
+                            self.show_lyrics_settings = false;
+                        }
+                    }
+                    Err(e) => {
+                        if e != "Выбор файла отменен" {
+                            eprintln!("[LYRICS IMPORT ERROR] {}", e);
+                        }
+                    }
+                }
+            }
+            Message::GenerateAiLyrics => {
+                if let Some(ref cur) = self.current_track {
+                    if let Some(audio_path) = self.audio_cache.get_audio_file_path(&cur.id) {
+                        self.is_generating_ai_lyrics = true;
+                        self.ai_lyrics_status = Some("🤖 ИИ распознаёт аудиозапись трека... Это может занять несколько секунд".to_string());
+                        let title = cur.title.clone();
+                        let artist = cur.artist.clone();
+                        return Task::perform(
+                            async move {
+                                lyrics::generate_ai_lyrics(audio_path, title, artist).await
+                            },
+                            Message::AiLyricsGenerated,
+                        );
+                    } else {
+                        self.ai_lyrics_status = Some("⚠️ Аудиофайл трека ещё не загружен в кэш. Дождитесь начала воспроизведения.".to_string());
+                    }
+                }
+            }
+            Message::AiLyricsGenerated(res) => {
+                self.is_generating_ai_lyrics = false;
+                match res {
+                    Ok(var) => {
+                        self.ai_lyrics_status = None;
+                        println!("[AI LYRICS] Текст успешно сгенерирован ИИ: {}", var.title);
+                        if let LyricsState::Found(ref mut data) = self.lyrics_state {
+                            data.variants.insert(0, var);
+                            data.current_variant_idx = 0;
+                            self.active_lyrics_line = None;
+                            self.show_lyrics_settings = false;
+                            if let Some(ref cur) = self.current_track {
+                                self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                                let _ = data.save_to_disk(&cur.id);
+                            }
+                        } else {
+                            let data = LyricsData::new(vec![var]);
+                            if let Some(ref cur) = self.current_track {
+                                self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                                let _ = data.save_to_disk(&cur.id);
+                            }
+                            self.lyrics_state = LyricsState::Found(data);
+                            self.active_lyrics_line = None;
+                            self.show_lyrics_settings = false;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[AI LYRICS ERROR] {}", e);
+                        self.ai_lyrics_status = Some(format!("Ошибка ИИ: {}", e));
+                    }
+                }
+            }
+            Message::LyricsLoaded(res) => {
+                match res {
+                    Ok(data) => {
+                        if let Some(ref cur) = self.current_track {
+                            self.lyrics_cache.insert(cur.id.clone(), data.clone());
+                        }
+                        self.lyrics_state = LyricsState::Found(data);
+                        self.active_lyrics_line = None;
+                    }
+                    Err(e) => {
+                        let (title, artist) = if let Some(ref cur) = self.current_track {
+                            (cur.title.clone(), cur.artist.clone())
+                        } else {
+                            ("Неизвестный трек".to_string(), "".to_string())
+                        };
+                        self.lyrics_state = LyricsState::NotFound {
+                            title,
+                            artist,
+                            error: e,
+                        };
+                    }
+                }
+            }
+            Message::Noop => {}
             Message::LanguageChanged(lang) => {
                 self.language = lang;
+                self.config.language = lang;
+                let _ = self.config.save();
             }
             Message::UserIdChanged(id) => {
                 self.user_id = id;
@@ -856,12 +1372,25 @@ impl App {
             }
             Message::ProxyToggled(enabled) => {
                 self.proxy_enabled = enabled;
+                self.config.proxy_enabled = enabled;
+                let _ = self.config.save();
             }
             Message::ProxyUrlChanged(url) => {
                 self.proxy_url = url;
             }
             Message::SaveSettings => {
-                self.settings_saved_msg = Some("✔ Настройки сохранены!".to_string());
+                self.config.language = self.language;
+                self.config.user_id = self.user_id.clone();
+                self.config.oauth_token = self.oauth_token.clone();
+                self.config.proxy_enabled = self.proxy_enabled;
+                self.config.proxy_url = self.proxy_url.clone();
+                self.config.volume = self.volume;
+                self.config.repeat_mode = self.repeat_mode;
+                self.config.shuffle_mode = self.shuffle_mode;
+                if let Err(e) = self.config.save() {
+                    eprintln!("[CONFIG SAVE ERROR] {}", e);
+                }
+                self.settings_saved_msg = Some("✔ Настройки успешно сохранены!".to_string());
                 return self.update(Message::SyncAccount);
             }
             Message::ClearCache => {
@@ -873,6 +1402,8 @@ impl App {
                 let session = SoundCloudClient::extract_browser_session();
                 if let Some(token) = &session.oauth_token {
                     self.oauth_token = token.clone();
+                    self.config.oauth_token = token.clone();
+                    let _ = self.config.save();
                 }
                 let msg = if session.has_datadome {
                     format!("✔ Синхронизировано из {}: OAuth токен и DataDome Bypass активны!", session.browser_name)
@@ -898,84 +1429,540 @@ impl App {
             NavTab::Profile => self.view_profile(),
             NavTab::Settings => self.view_settings(),
         };
+
+        let body = row![sidebar, main_content].spacing(0);
         let player_bar = self.view_player_bar();
 
-        let app_layout = column![
-            row![sidebar, main_content].height(Length::Fill),
+        let base_layout = column![
+            body,
             player_bar,
         ];
 
+        let mut layers: Vec<Element<'_, Message>> = vec![base_layout.into()];
+
+        if self.show_lyrics {
+            layers.push(self.view_lyrics_modal());
+        }
+
         if let Some(ref menu) = self.context_menu {
-            let backdrop = mouse_area(
-                container(Space::new().width(Length::Fill).height(Length::Fill))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
+            let menu_widget = self.view_context_menu(menu);
+            
+            let pos_x = menu.position.x.max(10.0);
+            let pos_y = menu.position.y.max(10.0);
+
+            let overlay = mouse_area(
+                container(
+                    row![
+                        Space::new().width(Length::Fixed(pos_x)),
+                        column![
+                            Space::new().height(Length::Fixed(pos_y)),
+                            menu_widget,
+                        ]
+                    ]
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
             )
             .on_press(Message::CloseContextMenu)
             .on_right_press(Message::CloseContextMenu);
 
-            let menu_widget = self.view_context_menu(menu);
+            layers.push(overlay.into());
+        }
 
-            let menu_x = (menu.position.x - 10.0).max(10.0).min(900.0);
-            let menu_y = (menu.position.y - 10.0).max(10.0).min(520.0);
+        let content_stack = iced::widget::stack(layers);
 
-            let positioned_menu = container(
-                column![
-                    Space::new().height(Length::Fixed(menu_y)),
-                    row![
-                        Space::new().width(Length::Fixed(menu_x)),
-                        menu_widget,
-                    ]
-                ]
+        container(content_stack)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_lyrics_modal(&self) -> Element<'_, Message> {
+        let (header_title, no_track_label, loading_label, not_found_label, retry_label) = match self.language {
+            AppLanguage::Russian => (
+                "🎤 Текст песни",
+                "Сейчас никакой трек не играет",
+                "Поиск текста песни...",
+                "Текст для этого трека не найден",
+                "Попробовать снова",
+            ),
+            AppLanguage::English => (
+                "🎤 Lyrics",
+                "No track is currently playing",
+                "Searching lyrics...",
+                "Lyrics not found for this track",
+                "Try again",
+            ),
+        };
+
+        let (track_title, track_artist) = if let Some(ref cur) = self.current_track {
+            (cur.title.clone(), cur.artist.clone())
+        } else {
+            ("".to_string(), "".to_string())
+        };
+
+        let settings_btn_text = if self.show_lyrics_settings {
+            match self.language {
+                AppLanguage::Russian => "📜 Текст",
+                AppLanguage::English => "📜 Lyrics",
+            }
+        } else {
+            match self.language {
+                AppLanguage::Russian => "⚙️ Сменить вариант текста",
+                AppLanguage::English => "⚙️ Change lyrics version",
+            }
+        };
+
+        let settings_btn = button(text(settings_btn_text).size(13))
+            .style(if self.show_lyrics_settings { button::primary } else { button::secondary })
+            .padding([4, 10])
+            .on_press(Message::ToggleLyricsSettings);
+
+        let close_btn = button(text("✕").size(15))
+            .style(button::secondary)
+            .padding([4, 10])
+            .on_press(Message::CloseLyrics);
+
+        let header_row = row![
+            text(header_title).size(20),
+            Space::new().width(Length::Fill),
+            settings_btn,
+            Space::new().width(Length::Fixed(8.0)),
+            close_btn,
+        ]
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        let sub_info_opt = if let LyricsState::Found(ref data) = self.lyrics_state {
+            if let Some(cur_var) = data.current() {
+                let variant_count = data.variants.len();
+                let ver_note = if variant_count > 1 {
+                    format!(" • Вариант {} из {}", data.current_variant_idx + 1, variant_count)
+                } else {
+                    String::new()
+                };
+                Some(
+                    text(format!("{} — {}{}", cur_var.artist, cur_var.title, ver_note))
+                        .size(13)
+                        .color(iced::Color::from_rgb(0.65, 0.65, 0.7)),
+                )
+            } else {
+                None
+            }
+        } else if !track_title.is_empty() {
+            Some(
+                text(format!("{} — {}", track_artist, track_title))
+                    .size(13)
+                    .color(iced::Color::from_rgb(0.65, 0.65, 0.7)),
             )
+        } else {
+            None
+        };
+
+        let content: Element<'_, Message> = if self.show_lyrics_settings {
+            self.view_lyrics_settings()
+        } else if self.current_track.is_none() {
+            container(
+                column![
+                    text("🎵").size(40),
+                    text(no_track_label).size(16).color(iced::Color::from_rgb(0.7, 0.7, 0.7)),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center)
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            match &self.lyrics_state {
+                LyricsState::None => {
+                    Space::new().into()
+                }
+                LyricsState::Loading { title, artist } => {
+                    container(
+                        column![
+                            text("⏳").size(36),
+                            text(loading_label).size(16),
+                            text(format!("{} — {}", artist, title))
+                                .size(13)
+                                .color(iced::Color::from_rgb(0.6, 0.6, 0.6)),
+                        ]
+                        .spacing(10)
+                        .align_x(Alignment::Center)
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .into()
+                }
+                LyricsState::NotFound { error, .. } => {
+                    let ai_btn_content = if self.is_generating_ai_lyrics {
+                        "🤖 ИИ распознаёт аудио..."
+                    } else {
+                        "✨ Распознать текст с помощью ИИ"
+                    };
+
+                    let mut not_found_col = column![
+                        text("❌").size(36),
+                        text(not_found_label).size(16),
+                        text(error).size(13).color(iced::Color::from_rgb(0.6, 0.6, 0.6)),
+                        Space::new().height(Length::Fixed(12.0)),
+                        row![
+                            button(text(format!("🔄 {}", retry_label)))
+                                .style(button::secondary)
+                                .padding([6, 14])
+                                .on_press(Message::ReloadLyrics),
+                            button(text(ai_btn_content))
+                                .style(button::success)
+                                .padding([6, 14])
+                                .on_press(if self.is_generating_ai_lyrics { Message::Noop } else { Message::GenerateAiLyrics }),
+                            button(text("🔍 Настройки / Файл"))
+                                .style(button::primary)
+                                .padding([6, 14])
+                                .on_press(Message::ToggleLyricsSettings),
+                        ].spacing(10),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center);
+
+                    if let Some(ref st) = self.ai_lyrics_status {
+                        not_found_col = not_found_col.push(
+                            text(st).size(12).color(iced::Color::from_rgb(0.3, 0.85, 0.45))
+                        );
+                    }
+
+                    container(not_found_col)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .into()
+                }
+                LyricsState::Found(data) => {
+                    let active_idx = if data.is_synced() {
+                        data.lines().iter().rposition(|l| l.time_secs <= self.current_pos_secs)
+                    } else {
+                        None
+                    };
+
+                    let line_elements: Vec<Element<'_, Message>> = data
+                        .lines()
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, line)| {
+                            let is_active = Some(idx) == active_idx;
+                            let line_time = line.time_secs;
+
+                            let display_text = if line.text.is_empty() {
+                                if is_active { "♪ ♪ ♪" } else { " " }
+                            } else {
+                                &line.text
+                            };
+
+                            let (text_size, text_color) = if is_active {
+                                (20, iced::Color::WHITE)
+                            } else {
+                                (15, iced::Color::from_rgb(0.55, 0.55, 0.58))
+                            };
+
+                            let txt = text(display_text)
+                                .size(text_size)
+                                .color(text_color);
+
+                            let row_content = if is_active {
+                                container(
+                                    row![
+                                        text("▶").size(14).color(iced::Color::from_rgb(0.3, 0.85, 0.45)),
+                                        txt,
+                                    ]
+                                    .spacing(8)
+                                    .align_y(Alignment::Center)
+                                )
+                                .padding([6, 12])
+                                .style(container::bordered_box)
+                                .width(Length::Fill)
+                            } else {
+                                container(txt)
+                                    .padding([4, 12])
+                                    .width(Length::Fill)
+                            };
+
+                            if data.is_synced() {
+                                mouse_area(row_content)
+                                    .on_press(Message::SeekPosition(line_time))
+                                    .into()
+                            } else {
+                                row_content.into()
+                            }
+                        })
+                        .collect();
+
+                    scrollable(
+                        column(line_elements)
+                            .spacing(6)
+                            .padding([10, 5])
+                            .width(Length::Fill)
+                    )
+                    .id(iced::widget::Id::new("lyrics_scroll"))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+                }
+            }
+        };
+
+        let mut card_content = column![header_row];
+        if let Some(sub) = sub_info_opt {
+            card_content = card_content.push(sub);
+        }
+        card_content = card_content
+            .push(Space::new().height(Length::Fixed(8.0)))
+            .push(content)
+            .spacing(6)
             .width(Length::Fill)
             .height(Length::Fill);
 
-            stack![app_layout, backdrop, positioned_menu].into()
+        let modal_card = mouse_area(
+            container(card_content)
+                .width(Length::Fixed(640.0))
+                .height(Length::Fixed(560.0))
+                .padding(20)
+                .style(container::bordered_box)
+        )
+        .on_press(Message::Noop);
+
+        let backdrop = container(modal_card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(|_theme| container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
+                ..Default::default()
+            });
+
+        mouse_area(backdrop)
+            .on_press(Message::CloseLyrics)
+            .into()
+    }
+
+    fn view_lyrics_settings(&self) -> Element<'_, Message> {
+        let (title_text, hint_text, search_placeholder, search_btn_text, import_btn_text, variants_heading, empty_variants_text, back_btn_text) = match self.language {
+            AppLanguage::Russian => (
+                "⚙️ Настройки и выбор варианта текста",
+                "Если текущий текст не подходит, выберите другую версию из библиотеки, найдите песню вручную или загрузите свой файл (.lrc / .txt):",
+                "Поиск в библиотеке (название, артист)...",
+                if self.is_searching_lyrics { "⏳ Поиск..." } else { "🔍 Найти" },
+                "📂 Загрузить файл с компьютера (.lrc, .txt)",
+                "Доступные варианты текста песни:",
+                "Нет доступных вариантов. Попробуйте поиск выше или загрузите файл.",
+                "✓ Применить и вернуться к тексту",
+            ),
+            AppLanguage::English => (
+                "⚙️ Lyrics Settings & Version Selection",
+                "If the current lyrics don't match, choose another version from the library, search manually, or load your own file (.lrc / .txt):",
+                "Search library (title, artist)...",
+                if self.is_searching_lyrics { "⏳ Searching..." } else { "🔍 Search" },
+                "📂 Load file from computer (.lrc, .txt)",
+                "Available lyrics versions:",
+                "No versions available. Try searching above or loading a file.",
+                "✓ Apply and return to lyrics",
+            ),
+        };
+
+        let search_row = row![
+            text_input(search_placeholder, &self.lyrics_search_query)
+                .on_input(Message::LyricsSearchInputChanged)
+                .on_submit(Message::SubmitLyricsSearch)
+                .padding([6, 10])
+                .width(Length::Fill),
+            button(text(search_btn_text).size(13))
+                .style(button::primary)
+                .padding([6, 14])
+                .on_press(Message::SubmitLyricsSearch),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        let ai_transcribe_btn_text = if self.is_generating_ai_lyrics {
+            "⏳ ИИ распознаёт аудио..."
         } else {
-            app_layout.into()
+            "✨ Распознать через ИИ (Whisper)"
+        };
+
+        let import_row = button(
+            row![
+                text("📂").size(15),
+                text(import_btn_text).size(13),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+        )
+        .style(button::secondary)
+        .padding([6, 12])
+        .on_press(Message::OpenLyricsFileDialog);
+
+        let actions_row = row![
+            import_row,
+            button(
+                row![
+                    text("🤖").size(15),
+                    text(ai_transcribe_btn_text).size(13),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+            )
+            .style(button::success)
+            .padding([6, 12])
+            .on_press(if self.is_generating_ai_lyrics { Message::Noop } else { Message::GenerateAiLyrics }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let variant_cards: Vec<Element<'_, Message>> = match &self.lyrics_state {
+            LyricsState::Found(data) if !data.variants.is_empty() => {
+                data.variants
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, var)| {
+                        let is_active = idx == data.current_variant_idx;
+
+                        let radio_marker = if is_active { "●" } else { "○" };
+                        let radio_color = if is_active {
+                            iced::Color::from_rgb(0.3, 0.85, 0.45)
+                        } else {
+                            iced::Color::from_rgb(0.6, 0.6, 0.6)
+                        };
+
+                        let title_line = format!("{} — {}", var.artist, var.title);
+
+                        let sync_badge = if var.is_synced {
+                            container(text("⏱ LRC").size(11).color(iced::Color::from_rgb(0.3, 0.85, 0.45)))
+                                .padding([2, 6])
+                                .style(container::bordered_box)
+                        } else {
+                            container(text("📄 TXT").size(11).color(iced::Color::from_rgb(0.65, 0.65, 0.65)))
+                                .padding([2, 6])
+                                .style(container::bordered_box)
+                        };
+
+                        let mut extra_info = Vec::new();
+                        if let Some(ref alb) = var.album {
+                            extra_info.push(format!("Альбом: {}", alb));
+                        }
+                        if let Some(dur) = var.duration_secs {
+                            extra_info.push(format!("{:02}:{:02}", (dur as u32) / 60, (dur as u32) % 60));
+                        }
+                        extra_info.push(format!("{} строк", var.lines.len()));
+                        let extra_str = extra_info.join(" • ");
+
+                        let card_inner = row![
+                            text(radio_marker).size(16).color(radio_color),
+                            column![
+                                row![
+                                    text(title_line).size(14).color(if is_active { iced::Color::WHITE } else { iced::Color::from_rgb(0.85, 0.85, 0.85) }),
+                                    Space::new().width(Length::Fill),
+                                    sync_badge,
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                                text(extra_str).size(11).color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center);
+
+                        let card_btn = button(card_inner)
+                            .style(if is_active { button::primary } else { button::secondary })
+                            .padding([8, 12])
+                            .width(Length::Fill)
+                            .on_press(Message::SelectLyricsVariant(idx));
+
+                        card_btn.into()
+                    })
+                    .collect()
+            }
+            _ => vec![text(empty_variants_text).size(13).color(iced::Color::from_rgb(0.6, 0.6, 0.6)).into()],
+        };
+
+        let variants_scroll = scrollable(
+            column(variant_cards)
+                .spacing(8)
+                .padding([4, 2])
+                .width(Length::Fill)
+        )
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let bottom_row = row![
+            Space::new().width(Length::Fill),
+            button(text(back_btn_text).size(13))
+                .style(button::success)
+                .padding([8, 16])
+                .on_press(Message::ToggleLyricsSettings),
+        ];
+
+        let mut settings_col = column![
+            text(title_text).size(16),
+            text(hint_text).size(12).color(iced::Color::from_rgb(0.65, 0.65, 0.7)),
+            search_row,
+            actions_row,
+        ];
+
+        if let Some(ref st) = self.ai_lyrics_status {
+            settings_col = settings_col.push(
+                text(st).size(12).color(iced::Color::from_rgb(0.3, 0.85, 0.45))
+            );
         }
+
+        settings_col = settings_col
+            .push(Space::new().height(Length::Fixed(4.0)))
+            .push(text(variants_heading).size(13))
+            .push(variants_scroll)
+            .push(bottom_row);
+
+        settings_col
+            .spacing(10)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_context_menu(&self, menu: &ContextMenuState) -> Element<'_, Message> {
         let track = &menu.track;
-        let permalink = track.permalink_url.clone();
-
-        let no_link_text = match self.language {
-            AppLanguage::Russian => "SoundCloud (нет ссылки)",
-            AppLanguage::English => "SoundCloud (no link)",
+        
+        let sc_btn_text = match self.language {
+            AppLanguage::Russian => "Открыть на SoundCloud",
+            AppLanguage::English => "Open on SoundCloud",
+        };
+        let add_to_text = match self.language {
+            AppLanguage::Russian => "Добавить в...",
+            AppLanguage::English => "Add to...",
         };
 
-        let sc_btn: Element<'_, Message> = if let Some(url) = permalink {
+        let sc_btn = if let Some(ref permalink) = track.permalink_url {
+            let url = permalink.clone();
             button(
                 row![
-                    text("🔗").size(14),
-                    text("SoundCloud").size(14),
+                    text("🌐").size(14),
+                    text(sc_btn_text).size(14),
                 ].spacing(8).align_y(Alignment::Center)
             )
             .width(Length::Fill)
             .style(button::secondary)
             .padding(7)
             .on_press(Message::OpenPermalink(url))
-            .into()
         } else {
-            button(
-                row![
-                    text("🔗").size(14),
-                    text(no_link_text).size(14),
-                ].spacing(8).align_y(Alignment::Center)
-            )
-            .width(Length::Fill)
-            .style(button::secondary)
-            .padding(7)
-            .into()
-        };
-
-        let add_to_text = match (menu.show_add_menu, self.language) {
-            (true, AppLanguage::Russian) => "Добавить в ▾",
-            (false, AppLanguage::Russian) => "Добавить в ▸",
-            (true, AppLanguage::English) => "Add to ▾",
-            (false, AppLanguage::English) => "Add to ▸",
+            button(text(sc_btn_text).size(14))
+                .width(Length::Fill)
+                .style(button::secondary)
+                .padding(7)
         };
 
         let add_btn = button(
@@ -1074,12 +2061,50 @@ impl App {
             text(artist_preview).size(11),
         ].spacing(2);
 
+        let is_imported = self.audio_cache.is_imported(&track.id.to_string());
+        let import_btn_text = match (is_imported, self.language) {
+            (false, AppLanguage::Russian) => "Импортировать трек...",
+            (false, AppLanguage::English) => "Import track file...",
+            (true, AppLanguage::Russian) => "Переимпортировать трек...",
+            (true, AppLanguage::English) => "Re-import track file...",
+        };
+        let import_btn = button(
+            row![
+                text("📥").size(14),
+                text(import_btn_text).size(13),
+            ].spacing(8).align_y(Alignment::Center)
+        )
+        .width(Length::Fill)
+        .style(button::secondary)
+        .padding(7)
+        .on_press(Message::ContextMenuImportTrack(track.clone()));
+
         let mut menu_col = column![
             header,
             Space::new().height(Length::Fixed(4.0)),
             sc_btn,
             add_btn,
+            import_btn,
         ].spacing(4);
+
+        if is_imported {
+            let reset_btn_text = match self.language {
+                AppLanguage::Russian => "Сбросить импорт (онлайн)",
+                AppLanguage::English => "Reset import (use online)",
+            };
+            let reset_btn = button(
+                row![
+                    text("🔄").size(14),
+                    text(reset_btn_text).size(13),
+                ].spacing(8).align_y(Alignment::Center)
+            )
+            .width(Length::Fill)
+            .style(button::secondary)
+            .padding(7)
+            .on_press(Message::ContextMenuRemoveImport(track.clone()));
+
+            menu_col = menu_col.push(reset_btn);
+        }
 
         for item in add_items {
             menu_col = menu_col.push(item);
@@ -1091,7 +2116,7 @@ impl App {
         }
 
         container(menu_col)
-            .width(Length::Fixed(240.0))
+            .width(Length::Fixed(260.0))
             .padding(10)
             .style(container::bordered_box)
             .into()
@@ -1107,11 +2132,41 @@ impl App {
     ) -> Element<'a, Message> {
         let is_current = self.current_track.as_ref().map_or(false, |cur| cur.id == track.id.to_string());
         let play_icon = if is_current && self.is_playing { "⏸" } else { "▶" };
-        let duration_secs = track.duration / 1000;
+        
+        let is_imported = self.audio_cache.is_imported(&track.id.to_string());
+        let effective_duration_ms = if is_imported {
+            self.audio_cache.get_imported_duration(&track.id.to_string()).unwrap_or(track.duration)
+        } else {
+            track.duration
+        };
+        let duration_secs = effective_duration_ms / 1000;
         let duration_str = format!("{}:{:02}", duration_secs / 60, duration_secs % 60);
 
         let reorder_widget: Element<'_, Message> = if let Some(btns) = reorder_buttons {
             btns
+        } else {
+            Space::new().width(Length::Fixed(0.0)).into()
+        };
+
+        let is_liked = self.user_likes.iter().any(|t| t.id == track.id);
+        let heart_icon = if is_liked { "❤️" } else { "🤍" };
+        let heart_btn = button(text(heart_icon).size(14))
+            .style(button::secondary)
+            .padding(4)
+            .on_press(Message::ToggleTrackLike(track.clone()));
+
+        let imported_badge: Element<'_, Message> = if is_imported {
+            let badge_text = match self.language {
+                AppLanguage::Russian => " [📁 Заменен]",
+                AppLanguage::English => " [📁 Imported]",
+            };
+            text(badge_text).size(11).into()
+        } else {
+            Space::new().width(Length::Fixed(0.0)).into()
+        };
+
+        let restricted_badge: Element<'_, Message> = if track.is_region_restricted() && !is_imported {
+            text(" [30s/VPN]").size(10).into()
         } else {
             Space::new().width(Length::Fixed(0.0)).into()
         };
@@ -1121,8 +2176,9 @@ impl App {
             button(text(play_icon))
                 .width(Length::Fixed(36.0))
                 .on_press(Message::PlayTrackFrom(track.clone(), queue_source)),
+            heart_btn,
             column![
-                text(track.title.clone()).size(15),
+                row![text(track.title.clone()).size(15), imported_badge, restricted_badge].spacing(4).align_y(Alignment::Center),
                 text(track.artist.clone()).size(12),
             ]
             .width(Length::Fill),
@@ -1203,46 +2259,17 @@ impl App {
                 .style(btn_style(NavTab::Settings))
                 .on_press(Message::TabSelected(NavTab::Settings)),
         ]
-        .spacing(8);
-
-        let user_info = if let Some(ref p) = self.profile {
-            column![
-                text(format!("SoundCloud: {}", p.username)).size(13),
-                text(format!("ID: {}", p.id)).size(11),
-                text(format!("Likes: {}", p.likes_count)).size(11),
-            ]
-            .spacing(4)
-        } else {
-            let sync_text = match self.language {
-                AppLanguage::Russian => "Синхронизация...",
-                AppLanguage::English => "Syncing...",
-            };
-            column![
-                text(sync_text).size(13),
-            ]
-        };
-
-        let status_prefix = match self.language {
-            AppLanguage::Russian => "Статус",
-            AppLanguage::English => "Status",
-        };
-        let footer = column![
-            user_info,
-            Space::new().height(Length::Fixed(10.0)),
-            text(format!("{}: {}", status_prefix, self.playback_status)).size(11),
-        ]
-        .spacing(4);
+        .spacing(10);
 
         container(
             column![
                 logo,
-                Space::new().height(Length::Fixed(15.0)),
+                Space::new().height(Length::Fixed(20.0)),
                 nav_buttons,
                 Space::new().height(Length::Fill),
-                footer,
             ]
             .spacing(10)
-            .padding(15)
+            .padding(15),
         )
         .width(Length::Fixed(240.0))
         .height(Length::Fill)
@@ -1250,85 +2277,53 @@ impl App {
         .into()
     }
 
-    fn view_sort_bar(&self) -> Element<'_, Message> {
-        let sort_label = match self.language {
-            AppLanguage::Russian => "Сортировка:",
-            AppLanguage::English => "Sort:",
-        };
-        let sort_options: Vec<LocalizedSortMode> = SortMode::ALL
-            .iter()
-            .map(|&m| LocalizedSortMode { mode: m, lang: self.language })
-            .collect();
-        let selected_option = LocalizedSortMode { mode: self.sort_mode, lang: self.language };
-
-        row![
-            text(sort_label).size(13),
-            pick_list(
-                sort_options,
-                Some(selected_option),
-                |opt| Message::SortModeChanged(opt.mode),
-            )
-            .text_size(13)
-            .padding(5),
-            button(text(self.sort_direction.label(self.language)))
-                .style(button::secondary)
-                .padding(6)
-                .on_press(Message::ToggleSortDirection),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
-    }
-
     fn view_search(&self) -> Element<'_, Message> {
-        let title_text = match self.language {
-            AppLanguage::Russian => "Поиск на SoundCloud",
+        let search_title = match self.language {
+            AppLanguage::Russian => "Поиск по SoundCloud",
             AppLanguage::English => "SoundCloud Search",
         };
-        let placeholder_text = match self.language {
-            AppLanguage::Russian => "Введите трек, артиста или альбом...",
-            AppLanguage::English => "Enter track, artist or album...",
+        let search_placeholder = match self.language {
+            AppLanguage::Russian => "Название трека, артист или жанр...",
+            AppLanguage::English => "Track title, artist or genre...",
         };
-        let search_btn_text = if self.is_searching {
-            match self.language {
-                AppLanguage::Russian => "⏳ Ищу...",
-                AppLanguage::English => "⏳ Searching...",
-            }
-        } else {
-            match self.language {
-                AppLanguage::Russian => "🔍 Найти",
-                AppLanguage::English => "🔍 Search",
-            }
+        let search_btn_text = match self.language {
+            AppLanguage::Russian => "Найти",
+            AppLanguage::English => "Search",
         };
 
-        let search_row = row![
-            text_input(placeholder_text, &self.search_query)
-                .on_input(Message::SearchInputChanged)
-                .on_submit(Message::SubmitSearch)
-                .padding(10),
-            button(text(search_btn_text))
-                .padding(10)
-                .on_press(Message::SubmitSearch),
-        ]
-        .spacing(10);
+        let input = text_input(search_placeholder, &self.search_query)
+            .on_input(Message::SearchInputChanged)
+            .on_submit(Message::SubmitSearch)
+            .padding(10)
+            .width(Length::Fill);
+
+        let search_btn = button(text(search_btn_text))
+            .padding(10)
+            .on_press(Message::SubmitSearch);
+
+        let search_bar = row![input, search_btn].spacing(10).align_y(Alignment::Center);
 
         let sorted_results = self.apply_sorting(&self.search_results);
 
-        let results_view: Element<'_, Message> = if sorted_results.is_empty() {
-            let empty_text = match self.language {
-                AppLanguage::Russian => "Нет результатов. Введите запрос и нажмите «Найти».",
-                AppLanguage::English => "No results. Enter a query and click 'Search'.",
+        let results_content: Element<'_, Message> = if self.is_searching {
+            let searching_text = match self.language {
+                AppLanguage::Russian => "Поиск треков на SoundCloud...",
+                AppLanguage::English => "Searching SoundCloud tracks...",
             };
-            container(text(empty_text).size(14))
-                .padding(20)
-                .into()
+            text(searching_text).size(16).into()
+        } else if sorted_results.is_empty() {
+            let empty_text = match self.language {
+                AppLanguage::Russian => "Введите запрос для поиска треков.",
+                AppLanguage::English => "Enter query to search tracks.",
+            };
+            text(empty_text).size(14).into()
         } else {
-            let items: Vec<Element<'_, Message>> = sorted_results
+            let rows: Vec<Element<'_, Message>> = sorted_results
                 .iter()
                 .enumerate()
-                .map(|(idx, track)| {
+                .map(|(idx, t)| {
                     self.view_track_item(
-                        track,
+                        t,
                         idx,
                         TrackContextSource::Search,
                         ActiveQueueSource::Search,
@@ -1336,31 +2331,58 @@ impl App {
                     )
                 })
                 .collect();
-
-            column(items).spacing(8).into()
+            column(rows).spacing(8).into()
         };
 
-        let found_text = match self.language {
-            AppLanguage::Russian => format!("Найдено: {} треков", self.search_results.len()),
-            AppLanguage::English => format!("Found: {} tracks", self.search_results.len()),
-        };
+        let sort_controls = self.view_sort_controls();
 
         scrollable(
             column![
-                text(title_text).size(26),
-                search_row,
-                Space::new().height(Length::Fixed(5.0)),
-                row![
-                    text(found_text).size(15),
-                    Space::new().width(Length::Fill),
-                    self.view_sort_bar(),
-                ].align_y(Alignment::Center),
-                Space::new().height(Length::Fixed(5.0)),
-                results_view,
+                text(search_title).size(26),
+                search_bar,
+                sort_controls,
+                Space::new().height(Length::Fixed(10.0)),
+                results_content,
             ]
             .spacing(12)
             .padding(25),
         )
+        .id(iced::widget::Id::new("search_scroll"))
+        .into()
+    }
+
+    fn view_sort_controls(&self) -> Element<'_, Message> {
+        let sort_label = match self.language {
+            AppLanguage::Russian => "Сортировка очереди:",
+            AppLanguage::English => "Queue sorting:",
+        };
+
+        let localized_modes: Vec<LocalizedSortMode> = SortMode::ALL
+            .iter()
+            .map(|&m| LocalizedSortMode { mode: m, lang: self.language })
+            .collect();
+
+        let current_localized = LocalizedSortMode { mode: self.sort_mode, lang: self.language };
+
+        let sort_picker = pick_list(
+            localized_modes,
+            Some(current_localized),
+            |lsm| Message::SortModeChanged(lsm.mode),
+        )
+        .padding(5);
+
+        let dir_btn = button(text(self.sort_direction.label(self.language)))
+            .style(button::secondary)
+            .padding(5)
+            .on_press(Message::ToggleSortDirection);
+
+        row![
+            text(sort_label).size(13),
+            sort_picker,
+            dir_btn,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
         .into()
     }
 
@@ -1368,35 +2390,31 @@ impl App {
         if let Some(p_idx) = self.selected_playlist_idx {
             if let Some(pl) = self.user_playlists.get(p_idx) {
                 let back_text = match self.language {
-                    AppLanguage::Russian => "⬅ Назад к плейлистам",
-                    AppLanguage::English => "⬅ Back to Playlists",
-                };
-                let meta_text = match self.language {
-                    AppLanguage::Russian => format!("(Автор: {} • Всего: {})", pl.author, pl.track_count),
-                    AppLanguage::English => format!("(Author: {} • Total: {})", pl.author, pl.track_count),
+                    AppLanguage::Russian => "← Назад к плейлистам",
+                    AppLanguage::English => "← Back to Playlists",
                 };
                 let header = row![
                     button(text(back_text)).on_press(Message::BackToPlaylists),
-                    text(&pl.title).size(24),
-                    text(meta_text).size(13),
-                    Space::new().width(Length::Fill),
-                    self.view_sort_bar(),
+                    Space::new().width(Length::Fixed(15.0)),
+                    column![
+                        text(&pl.title).size(22),
+                        text(format!("{} • {} треков", pl.author, self.playlist_tracks.len())).size(13),
+                    ],
                 ]
-                .spacing(15)
                 .align_y(Alignment::Center);
 
                 let sorted_playlist_tracks = self.apply_sorting(&self.playlist_tracks);
 
                 let track_list: Element<'_, Message> = if self.is_loading_playlist {
                     let loading_text = match self.language {
-                        AppLanguage::Russian => "⏳ Загрузка списка треков с SoundCloud...",
-                        AppLanguage::English => "⏳ Loading tracks from SoundCloud...",
+                        AppLanguage::Russian => "Загрузка треков плейлиста...",
+                        AppLanguage::English => "Loading playlist tracks...",
                     };
-                    text(loading_text).size(15).into()
+                    text(loading_text).size(16).into()
                 } else if sorted_playlist_tracks.is_empty() {
                     let empty_text = match self.language {
-                        AppLanguage::Russian => "В этом плейлисте пока нет треков.",
-                        AppLanguage::English => "No tracks in this playlist yet.",
+                        AppLanguage::Russian => "В этом плейлисте нет треков.",
+                        AppLanguage::English => "This playlist has no tracks.",
                     };
                     text(empty_text).size(14).into()
                 } else {
@@ -1432,7 +2450,9 @@ impl App {
                     ]
                     .spacing(12)
                     .padding(25)
-                ).into();
+                )
+                .id(iced::widget::Id::new("playlist_tracks_scroll"))
+                .into();
             }
         }
 
@@ -1520,6 +2540,7 @@ impl App {
             .spacing(12)
             .padding(25),
         )
+        .id(iced::widget::Id::new("playlists_scroll"))
         .into()
     }
 
@@ -1549,12 +2570,12 @@ impl App {
             .spacing(8)
             .into()
         } else {
-            let list: Vec<Element<'_, Message>> = sorted_likes
+            let rows: Vec<Element<'_, Message>> = sorted_likes
                 .iter()
                 .enumerate()
-                .map(|(idx, track)| {
+                .map(|(idx, t)| {
                     self.view_track_item(
-                        track,
+                        t,
                         idx,
                         TrackContextSource::Likes { track_idx: idx },
                         ActiveQueueSource::Likes,
@@ -1562,171 +2583,149 @@ impl App {
                     )
                 })
                 .collect();
-
-            column(list).spacing(8).into()
+            column(rows).spacing(8).into()
         };
 
-        let total_likes_text = match self.language {
-            AppLanguage::Russian => format!("Всего лайков: {}", self.user_likes.len()),
-            AppLanguage::English => format!("Total likes: {}", self.user_likes.len()),
+        let total_text = match self.language {
+            AppLanguage::Russian => format!("Всего треков в Любимых: {}", self.user_likes.len()),
+            AppLanguage::English => format!("Total liked tracks: {}", self.user_likes.len()),
         };
         let refresh_text = match self.language {
-            AppLanguage::Russian => "🔄 Обновить",
-            AppLanguage::English => "🔄 Refresh",
+            AppLanguage::Russian => "🔄 Синхронизировать с SoundCloud",
+            AppLanguage::English => "🔄 Sync with SoundCloud",
         };
+
+        let sort_controls = self.view_sort_controls();
 
         scrollable(
             column![
                 text(title_text).size(26),
                 row![
-                    text(total_likes_text).size(15),
+                    text(total_text).size(15),
                     Space::new().width(Length::Fill),
-                    self.view_sort_bar(),
                     button(text(refresh_text)).on_press(Message::SyncAccount),
-                ].spacing(10).align_y(Alignment::Center),
+                ].align_y(Alignment::Center),
+                sort_controls,
                 Space::new().height(Length::Fixed(10.0)),
                 content,
             ]
             .spacing(12)
             .padding(25),
         )
+        .id(iced::widget::Id::new("likes_scroll"))
         .into()
     }
 
     fn view_profile(&self) -> Element<'_, Message> {
         let title_text = match self.language {
-            AppLanguage::Russian => "Мой SoundCloud Аккаунт",
-            AppLanguage::English => "My SoundCloud Account",
+            AppLanguage::Russian => "Мой Профиль SoundCloud",
+            AppLanguage::English => "My SoundCloud Profile",
         };
 
-        let content = if let Some(ref p) = self.profile {
-            let not_set_text = match self.language {
-                AppLanguage::Russian => "Не указано",
-                AppLanguage::English => "Not specified",
-            };
-            let user_line = match self.language {
-                AppLanguage::Russian => format!("Имя пользователя: {}", p.username),
-                AppLanguage::English => format!("Username: {}", p.username),
-            };
-            let name_line = match self.language {
-                AppLanguage::Russian => format!("Полное имя: {}", p.full_name.as_deref().unwrap_or(not_set_text)),
-                AppLanguage::English => format!("Full name: {}", p.full_name.as_deref().unwrap_or(not_set_text)),
-            };
-            let likes_line = match self.language {
-                AppLanguage::Russian => format!("Всего любимых треков (Likes): {}", p.likes_count),
-                AppLanguage::English => format!("Total liked tracks (Likes): {}", p.likes_count),
-            };
-            let playlists_line = match self.language {
-                AppLanguage::Russian => format!("Сохраненных плейлистов: {}", p.playlist_likes_count),
-                AppLanguage::English => format!("Saved playlists: {}", p.playlist_likes_count),
-            };
-            let sync_btn_text = match self.language {
-                AppLanguage::Russian => "🔄 Синхронизировать аккаунт",
-                AppLanguage::English => "🔄 Sync Account",
-            };
+        let sync_btn_text = match self.language {
+            AppLanguage::Russian => "🔄 Синхронизировать профиль",
+            AppLanguage::English => "🔄 Sync Profile",
+        };
 
+        let profile_content: Element<'_, Message> = if let Some(ref p) = self.profile {
+            let full_name_display = p.full_name.clone().unwrap_or_else(|| p.username.clone());
+            let stats_likes = match self.language {
+                AppLanguage::Russian => format!("❤️ Любимых треков: {}", p.likes_count),
+                AppLanguage::English => format!("❤️ Liked Tracks: {}", p.likes_count),
+            };
+            let stats_playlists = match self.language {
+                AppLanguage::Russian => format!("📑 Избранных плейлистов: {}", p.playlist_likes_count),
+                AppLanguage::English => format!("📑 Liked Playlists: {}", p.playlist_likes_count),
+            };
+            let user_id_display = format!("🆔 SoundCloud ID: {}", p.id);
+
+            container(
+                column![
+                    row![
+                        text("👤").size(48),
+                        column![
+                            text(full_name_display).size(22),
+                            text(format!("@{}", p.username)).size(15),
+                            text(user_id_display).size(13),
+                        ]
+                        .spacing(4),
+                    ]
+                    .spacing(16)
+                    .align_y(Alignment::Center),
+                    Space::new().height(Length::Fixed(12.0)),
+                    text(stats_likes).size(16),
+                    text(stats_playlists).size(16),
+                ]
+                .spacing(8)
+                .padding(20)
+            )
+            .style(container::bordered_box)
+            .into()
+        } else {
+            let loading_text = match self.language {
+                AppLanguage::Russian => "Загрузка профиля SoundCloud...",
+                AppLanguage::English => "Loading SoundCloud Profile...",
+            };
+            text(loading_text).size(16).into()
+        };
+
+        scrollable(
             column![
                 text(title_text).size(26),
-                container(
-                    column![
-                        text(user_line).size(20),
-                        text(format!("User ID: {}", p.id)).size(14),
-                        text(name_line).size(14),
-                        text(likes_line).size(14),
-                        text(playlists_line).size(14),
-                    ]
-                    .spacing(8)
-                    .padding(15)
-                )
-                .style(container::bordered_box),
+                profile_content,
+                Space::new().height(Length::Fixed(10.0)),
                 button(text(sync_btn_text))
                     .padding(10)
                     .on_press(Message::SyncAccount),
             ]
-            .spacing(12)
-        } else {
-            let loading_text = match self.language {
-                AppLanguage::Russian => "Загрузка данных аккаунта...",
-                AppLanguage::English => "Loading account data...",
-            };
-            let load_btn_text = match self.language {
-                AppLanguage::Russian => "🔄 Загрузить профиль",
-                AppLanguage::English => "🔄 Load Profile",
-            };
-            column![
-                text(title_text).size(26),
-                text(loading_text).size(14),
-                button(text(load_btn_text))
-                    .padding(8)
-                    .on_press(Message::SyncAccount),
-            ]
             .spacing(15)
-        };
-
-        scrollable(content.padding(25)).into()
+            .padding(25),
+        )
+        .into()
     }
 
     fn view_settings(&self) -> Element<'_, Message> {
         let title_text = match self.language {
-            AppLanguage::Russian => "Настройки SoundCloud",
-            AppLanguage::English => "SoundCloud Settings",
+            AppLanguage::Russian => "Настройки Butter SoundCloud",
+            AppLanguage::English => "Butter SoundCloud Settings",
+        };
+        let lang_title = match self.language {
+            AppLanguage::Russian => "Язык интерфейса",
+            AppLanguage::English => "Interface Language",
         };
 
-        let lang_section_title = match self.language {
-            AppLanguage::Russian => "🌐 Язык интерфейса / Interface Language",
-            AppLanguage::English => "🌐 Interface Language / Язык интерфейса",
-        };
-
-        let lang_section = container(
-            row![
-                text(lang_section_title).size(15),
-                Space::new().width(Length::Fill),
-                pick_list(
-                    &AppLanguage::ALL[..],
-                    Some(&self.language),
-                    Message::LanguageChanged,
-                )
-                .text_size(14)
-                .padding(6),
-            ]
-            .align_y(Alignment::Center)
+        let lang_picker = pick_list(
+            &AppLanguage::ALL[..],
+            Some(self.language),
+            Message::LanguageChanged,
         )
-        .style(container::bordered_box)
-        .padding(12);
+        .padding(8);
 
-        let not_found_text = match self.language {
-            AppLanguage::Russian => "Не обнаружен",
-            AppLanguage::English => "Not detected",
+        let lang_section = column![
+            text(lang_title).size(16),
+            lang_picker,
+        ]
+        .spacing(6);
+
+        let browser_section_title = match self.language {
+            AppLanguage::Russian => "Авторизация через браузер Linux",
+            AppLanguage::English => "Linux Browser Session Auth",
         };
-        let browser_name = if self.browser_session.browser_name.is_empty() {
-            not_found_text.to_string()
+        let browser_sync_btn = match self.language {
+            AppLanguage::Russian => "🔄 Синхронизировать с браузером",
+            AppLanguage::English => "🔄 Sync with Browser",
+        };
+
+        let browser_label = if self.browser_session.oauth_token.is_some() {
+            format!("Браузер: {} (OAuth найден)", self.browser_session.browser_name)
         } else {
-            self.browser_session.browser_name.clone()
+            "Браузерная сессия: Не найдена".to_string()
         };
 
         let dd_text = if self.browser_session.has_datadome {
-            match self.language {
-                AppLanguage::Russian => "🛡️ DataDome Bypass: Активен (CloudFront пройден ✔)",
-                AppLanguage::English => "🛡️ DataDome Bypass: Active (CloudFront bypassed ✔)",
-            }
+            "DataDome Cookie: Активна (Обход блокировок включен)"
         } else {
-            match self.language {
-                AppLanguage::Russian => "⚠️ DataDome Bypass: Не найден (откройте soundcloud.com в браузере)",
-                AppLanguage::English => "⚠️ DataDome Bypass: Not found (open soundcloud.com in browser)",
-            }
-        };
-
-        let browser_section_title = match self.language {
-            AppLanguage::Russian => "🌐 Автосинхронизация сессии из браузера",
-            AppLanguage::English => "🌐 Browser Session Auto-Sync",
-        };
-        let sync_now_text = match self.language {
-            AppLanguage::Russian => "🔄 Синхронизировать сейчас",
-            AppLanguage::English => "🔄 Sync Now",
-        };
-        let browser_label = match self.language {
-            AppLanguage::Russian => format!("Браузер: {}", browser_name),
-            AppLanguage::English => format!("Browser: {}", browser_name),
+            "DataDome Cookie: Не обнаружена"
         };
 
         let browser_section = container(
@@ -1734,8 +2733,9 @@ impl App {
                 row![
                     text(browser_section_title).size(16),
                     Space::new().width(Length::Fill),
-                    button(text(sync_now_text))
-                        .padding(7)
+                    button(text(browser_sync_btn))
+                        .style(button::secondary)
+                        .padding(6)
                         .on_press(Message::SyncBrowserAuth),
                 ]
                 .align_y(Alignment::Center),
@@ -1776,8 +2776,12 @@ impl App {
         .spacing(6);
 
         let proxy_title = match self.language {
-            AppLanguage::Russian => "Использовать SOCKS5 Прокси / VPN (Hiddify)",
-            AppLanguage::English => "Use SOCKS5 Proxy / VPN (Hiddify)",
+            AppLanguage::Russian => "Использовать SOCKS5 / HTTP Прокси (обход ограничений региона)",
+            AppLanguage::English => "Use SOCKS5 / HTTP Proxy (bypass region restrictions)",
+        };
+        let proxy_hint = match self.language {
+            AppLanguage::Russian => "Треки с региональным ограничением (30 сек) будут скачиваться полностью через прокси.",
+            AppLanguage::English => "Region-restricted tracks (30 sec) will be downloaded in full via proxy.",
         };
         let proxy_section = column![
             row![
@@ -1787,6 +2791,7 @@ impl App {
                     .on_toggle(Message::ProxyToggled),
             ]
             .align_y(Alignment::Center),
+            text(proxy_hint).size(12),
             text_input("socks5h://127.0.0.1:12334", &self.proxy_url)
                 .on_input(Message::ProxyUrlChanged)
                 .padding(8),
@@ -1817,8 +2822,8 @@ impl App {
         .padding(12);
 
         let save_btn_text = match self.language {
-            AppLanguage::Russian => "💾 Сохранить и обновить",
-            AppLanguage::English => "💾 Save & Refresh",
+            AppLanguage::Russian => "💾 Сохранить и применить",
+            AppLanguage::English => "💾 Save & Apply",
         };
         let save_btn = button(text(save_btn_text))
             .padding(10)
@@ -1864,17 +2869,27 @@ impl App {
             (no_track_title.into(), no_track_sub.into(), 0.0)
         };
 
+        let is_current_liked = self.current_track.as_ref().map_or(false, |cur| {
+            self.user_likes.iter().any(|t| t.id.to_string() == cur.id)
+        });
+        let cur_heart_icon = if is_current_liked { "❤️" } else { "🤍" };
+        let cur_heart_btn = button(text(cur_heart_icon).size(16))
+            .style(button::secondary)
+            .padding(4)
+            .on_press(Message::CurrentTrackLikeToggled);
+
         let track_info = row![
             text("🎵").size(28),
+            cur_heart_btn,
             column![
                 text(track_title).size(15),
                 text(track_artist).size(12),
             ]
             .spacing(2),
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(Alignment::Center)
-        .width(Length::Fixed(280.0));
+        .width(Length::Fixed(290.0));
 
         let play_btn_icon = if self.is_loading {
             "⏳"
@@ -1909,7 +2924,14 @@ impl App {
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
+        let lyrics_btn_style = if self.show_lyrics { button::primary } else { button::secondary };
+        let lyrics_btn = button(text("🎤").size(15))
+            .style(lyrics_btn_style)
+            .padding([4, 8])
+            .on_press(Message::ToggleLyrics);
+
         let buttons_row = row![
+            lyrics_btn,
             button(text("🔀")).style(shuffle_btn_style).on_press(Message::ToggleShuffle),
             button(text("⏮")).on_press(Message::PreviousTrack),
             button(text(play_btn_icon)).padding(8).on_press(Message::TogglePlayPause),
@@ -1954,12 +2976,65 @@ impl App {
     }
 }
 
+async fn download_hls_via_ffmpeg(
+    m3u8_url: &str,
+    proxy_url: Option<String>,
+) -> Result<Bytes, String> {
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.arg("-y")
+       .arg("-v").arg("error")
+       .arg("-headers").arg("User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0\r\n");
+
+    if let Some(ref p) = proxy_url {
+        let p = p.trim();
+        if !p.is_empty() {
+            cmd.arg("-http_proxy").arg(p);
+        }
+    }
+
+    cmd.arg("-i").arg(m3u8_url)
+       .arg("-f").arg("mp3")
+       .arg("-b:a").arg("192k")
+       .arg("pipe:1");
+
+    let output = match cmd.output().await {
+        Ok(out) => out,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return Err("ffmpeg не найден в системе. Установите ffmpeg для воспроизведения потоков: sudo apt install ffmpeg (или pacman -S ffmpeg)".to_string());
+            } else {
+                return Err(format!("Ошибка запуска ffmpeg: {}", e));
+            }
+        }
+    };
+
+    if !output.status.success() {
+        let err_text = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("ffmpeg ошибка конвертации ({}): {}", output.status, err_text.trim()));
+    }
+
+    if output.stdout.is_empty() {
+        return Err("ffmpeg завершился с пустым выводом аудио".to_string());
+    }
+
+    Ok(Bytes::from(output.stdout))
+}
+
 async fn download_audio_bytes(
     url: String,
     info: PlayingTrackInfo,
     proxy_url: Option<String>,
 ) -> Result<(PlayingTrackInfo, Bytes), String> {
     println!("[STREAM START] Скачивание аудиопотока: {}", url);
+
+    if url.contains(".m3u8") || url.contains("/hls") {
+        println!("[STREAM HLS] Загрузка HLS потока через ffmpeg...");
+        let start = Instant::now();
+        let bytes = download_hls_via_ffmpeg(&url, proxy_url).await?;
+        println!("[STREAM HLS DONE] Загружено {} байт за {:?}", bytes.len(), start.elapsed());
+        return Ok((info, bytes));
+    }
+
     let mut builder = reqwest::Client::builder();
     
     if let Some(ref proxy_str) = proxy_url {
@@ -1973,17 +3048,25 @@ async fn download_audio_bytes(
     
     let client = builder.build().map_err(|e| format!("Client build error: {}", e))?;
     let start = Instant::now();
-    let resp = client.get(&url).header("User-Agent", "Mozilla/5.0").send().await.map_err(|e| format!("Stream network error: {}", e))?;
+    let resp = client.get(&url).header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0").send().await.map_err(|e| format!("Stream network error: {}", e))?;
     
     println!("[STREAM RESPONSE] HTTP Status: {} (за {:?})", resp.status(), start.elapsed());
     
-    if resp.status().is_success() {
-        let bytes = resp.bytes().await.map_err(|e| format!("Stream bytes error: {}", e))?;
-        println!("[STREAM DONE] Загружено {} байт", bytes.len());
-        Ok((info, bytes))
-    } else {
-        Err(format!("HTTP {}", resp.status()))
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
     }
+
+    let bytes = resp.bytes().await.map_err(|e| format!("Stream bytes error: {}", e))?;
+
+    if bytes.starts_with(b"#EXTM3U") {
+        println!("[STREAM HLS] Обнаружен плейлист #EXTM3U в ответе, конвертация через ffmpeg...");
+        let bytes = download_hls_via_ffmpeg(&url, proxy_url).await?;
+        println!("[STREAM HLS DONE] Загружено {} байт", bytes.len());
+        return Ok((info, bytes));
+    }
+
+    println!("[STREAM DONE] Загружено {} байт", bytes.len());
+    Ok((info, bytes))
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
@@ -1993,5 +3076,94 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
         format!("{}...", prefix)
     } else {
         s.to_string()
+    }
+}
+
+async fn pick_and_import_track(
+    track: SoundCloudTrack,
+) -> Result<(SoundCloudTrack, Bytes, Option<u64>, String), String> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Выберите аудиофайл для замены трека")
+        .add_filter("Аудиофайлы", &["mp3", "wav", "flac", "ogg", "oga", "m4a", "aac", "opus"]);
+
+    let handle = dialog
+        .pick_file()
+        .await
+        .ok_or_else(|| "Выбор файла отменен".to_string())?;
+
+    let path = handle.path().to_path_buf();
+    let filename = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "imported_track.mp3".to_string());
+
+    let data = tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("Не удалось прочитать файл: {}", e))?;
+
+    if data.is_empty() {
+        return Err("Выбранный файл пуст (0 байт)".to_string());
+    }
+    let bytes = Bytes::from(data);
+
+    let cursor = std::io::Cursor::new(bytes.clone());
+    let duration_ms = match rodio::Decoder::new(cursor) {
+        Ok(decoder) => {
+            use rodio::Source;
+            if let Some(d) = decoder.total_duration() {
+                Some(d.as_millis() as u64)
+            } else {
+                let channels = decoder.channels();
+                let sample_rate = decoder.sample_rate();
+                if channels > 0 && sample_rate > 0 {
+                    let sample_count = decoder.convert_samples::<f32>().count();
+                    let secs = (sample_count as f64) / (channels as f64 * sample_rate as f64);
+                    Some((secs * 1000.0) as u64)
+                } else {
+                    None
+                }
+            }
+        }
+        Err(e) => {
+            return Err(format!(
+                "Неподдерживаемый аудиоформат ({}). Поддерживаются MP3, WAV, FLAC, OGG.",
+                e
+            ));
+        }
+    };
+
+    Ok((track, bytes, duration_ms, filename))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_hls_download_and_decode() {
+        let client = SoundCloudClient::new();
+        let likes = client.fetch_user_likes("1343604030", None).await.unwrap();
+        let track = &likes[0];
+        let stream_url = client.get_stream_url(track, None).await.unwrap();
+        println!("Testing HLS stream download: {}", stream_url);
+        
+        let info = PlayingTrackInfo {
+            id: track.id.to_string(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            duration_secs: (track.duration as f32) / 1000.0,
+            raw_track: track.clone(),
+        };
+
+        let (final_info, bytes) = download_audio_bytes(stream_url, info, None).await.unwrap();
+        assert!(!bytes.is_empty());
+        println!("Downloaded audio bytes: {} for '{}'", bytes.len(), final_info.title);
+
+        let cursor = std::io::Cursor::new(bytes);
+        let decoder = rodio::Decoder::new(cursor).unwrap();
+        use rodio::Source;
+        assert!(decoder.channels() > 0);
+        assert!(decoder.sample_rate() > 0);
+        println!("Successfully decoded: channels={}, rate={}", decoder.channels(), decoder.sample_rate());
     }
 }

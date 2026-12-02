@@ -9,6 +9,11 @@ if ! command -v cargo > /dev/null 2>&1; then
     exit 1
 fi
 
+if ! command -v ffmpeg > /dev/null 2>&1; then
+    echo "⚠️ ffmpeg не найден! Он необходим для воспроизведения онлайн-потоков SoundCloud."
+    echo "   Пожалуйста, установите его (например: sudo apt install ffmpeg или sudo pacman -S ffmpeg)"
+fi
+
 TEMP_DIR=""
 if [ ! -f "Cargo.toml" ] || ! grep -q "butter_soundcloud" "Cargo.toml" 2>/dev/null; then
     echo "📥 Клонирование репозитория ButterSoundCloud..."
@@ -22,7 +27,8 @@ cargo build --release
 
 echo "📦 Копирование исполняемого файла в ~/.local/bin/..."
 mkdir -p ~/.local/bin
-cp target/release/butter_soundcloud ~/.local/bin/butter_soundcloud
+cp target/release/butter_soundcloud ~/.local/bin/butter_soundcloud.tmp
+mv -f ~/.local/bin/butter_soundcloud.tmp ~/.local/bin/butter_soundcloud
 chmod +x ~/.local/bin/butter_soundcloud
 
 echo "🖥️ Создание ярлыка меню (~/.local/share/applications/)..."

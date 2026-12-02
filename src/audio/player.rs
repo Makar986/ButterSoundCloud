@@ -42,13 +42,18 @@ impl AudioPlayer {
         })
     }
 
-    pub fn play_bytes(&self, bytes: Bytes) -> Result<(), String> {
+    pub fn play_bytes(&self, bytes: Bytes) -> Result<Duration, String> {
         let cursor = Cursor::new(bytes);
         let decoder = Decoder::new(cursor).map_err(|e| format!("Decode error: {}", e))?;
         
         let channels = decoder.channels();
         let sample_rate = decoder.sample_rate();
         let samples: Vec<f32> = decoder.convert_samples().collect();
+        let duration = if channels > 0 && sample_rate > 0 {
+            Duration::from_secs_f64((samples.len() as f64) / (channels as f64 * sample_rate as f64))
+        } else {
+            Duration::ZERO
+        };
         let samples_arc = Arc::new(samples);
 
         *self.decoded_audio.lock().unwrap() = Some(DecodedAudio {
@@ -67,7 +72,19 @@ impl AudioPlayer {
         state.is_playing = true;
         state.base_offset = Duration::ZERO;
         state.last_resumed = Some(Instant::now());
-        Ok(())
+        Ok(duration)
+    }
+
+    pub fn get_duration(&self) -> Option<Duration> {
+        let audio_guard = self.decoded_audio.lock().unwrap();
+        audio_guard.as_ref().map(|a| {
+            if a.channels > 0 && a.sample_rate > 0 {
+                let secs = (a.samples.len() as f64) / (a.channels as f64 * a.sample_rate as f64);
+                Duration::from_secs_f64(secs)
+            } else {
+                Duration::ZERO
+            }
+        })
     }
 
     pub fn replay_current(&self) -> Result<(), String> {

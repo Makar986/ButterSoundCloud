@@ -82,11 +82,7 @@ impl Default for AppConfig {
 
 impl AppConfig {
     fn config_path() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join(".config")
-            .join("butter_soundcloud")
-            .join("config.json")
+        crate::paths::config_dir().join("config.json")
     }
 
     pub fn load() -> Self {

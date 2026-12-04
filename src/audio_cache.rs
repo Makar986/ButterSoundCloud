@@ -17,9 +17,8 @@ pub struct AudioCache {
 #[allow(dead_code)]
 impl AudioCache {
     pub fn new() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        let cache_dir = PathBuf::from(&home).join(".cache").join("butter_soundcloud").join("tracks");
-        let imported_dir = PathBuf::from(&home).join(".local").join("share").join("butter_soundcloud").join("imported");
+        let cache_dir = crate::paths::cache_dir().join("tracks");
+        let imported_dir = crate::paths::data_dir().join("imported");
         let _ = std::fs::create_dir_all(&cache_dir);
         let _ = std::fs::create_dir_all(&imported_dir);
         Self { cache_dir, imported_dir }

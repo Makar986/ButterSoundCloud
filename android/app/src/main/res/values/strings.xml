@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Butter SoundCloud</string>
+
+    <string name="tab_search">Search</string>
+    <string name="tab_playlists">Playlists</string>
+    <string name="tab_likes">Likes</string>
+    <string name="tab_profile">Profile</string>
+    <string name="tab_settings">Settings</string>
+
+    <string name="search_hint">Tracks, artists, albums…</string>
+    <string name="search_empty">Find something to listen to</string>
+    <string name="nothing_found">Nothing found</string>
+    <string name="error_fmt">Error: %1$s</string>
+    <string name="retry">Retry</string>
+    <string name="preview_badge">30s preview</string>
+    <string name="need_account">Sign in or set a public profile in Settings</string>
+    <string name="go_to_settings">Open Settings</string>
+    <string name="likes_empty">No liked tracks</string>
+    <string name="playlists_empty">No playlists</string>
+    <string name="tracks_count">%1$d tracks</string>
+    <string name="play_all">Play</string>
+    <string name="shuffle_play">Shuffle</string>
+    <string name="filter_hint">Filter…</string>
+    <string name="sort">Sort</string>
+    <string name="sort_default">Date added</string>
+    <string name="sort_title">Title</string>
+    <string name="sort_artist">Artist</string>
+    <string name="sort_duration">Duration</string>
+
+    <string name="menu_play_next">Play next</string>
+    <string name="menu_add_queue">Add to queue</string>
+    <string name="menu_like">Like</string>
+    <string name="menu_unlike">Remove like</string>
+    <string name="menu_open_sc">Open on SoundCloud</string>
+    <string name="menu_share">Share link</string>
+    <string name="liked_ok">Added to likes</string>
+    <string name="unliked_ok">Removed from likes</string>
+    <string name="like_needs_login">Liking requires signing in (Settings → Account)</string>
+    <string name="datadome_blocked">SoundCloud anti-bot (DataDome) blocked the request. Open Settings → Refresh session and pass the check.</string>
+    <string name="added_to_queue">Added to queue</string>
+    <string name="playback_error">Playback error: %1$s</string>
+
+    <string name="now_playing">Now playing</string>
+    <string name="lyrics">Lyrics</string>
+    <string name="queue">Queue</string>
+    <string name="lyrics_loading">Searching lyrics on LRCLIB…</string>
+    <string name="lyrics_not_found">No lyrics found</string>
+    <string name="lyrics_variant">Variant %1$d/%2$d</string>
+    <string name="lyrics_next_variant">Next variant</string>
+    <string name="lyrics_import">Import .lrc/.txt</string>
+    <string name="lyrics_search">Search</string>
+    <string name="lyrics_unsynced">Unsynced lyrics</string>
+
+    <string name="account">Account</string>
+    <string name="login_webview">Sign in to SoundCloud</string>
+    <string name="login_hint">Sign-in happens inside a built-in browser. Email + password works. Google blocks its sign-in inside embedded browsers — if your account uses Google, either set a password for it on soundcloud.com (Settings → Account) or paste the token manually.</string>
+    <string name="paste_token">Paste OAuth token</string>
+    <string name="token_hint">On desktop: Butter SoundCloud → Settings → OAuth token, or the browser cookie `oauth_token` on soundcloud.com (DevTools → Storage → Cookies).</string>
+    <string name="token_field">oauth_token (2-xxxxxx-…)</string>
+    <string name="logout">Sign out</string>
+    <string name="logged_in_as">Signed in as %1$s</string>
+    <string name="not_logged_in">Not signed in</string>
+    <string name="refresh_session">Refresh session (captcha)</string>
+    <string name="refresh_session_hint">Opens soundcloud.com in the built-in browser to renew anti-bot cookies used for likes.</string>
+    <string name="guest_title">Public profile (without sign-in)</string>
+    <string name="guest_hint">Likes and playlists of a public profile can be shown without signing in. Enter a profile link, username or numeric ID.</string>
+    <string name="guest_field">soundcloud.com/username</string>
+    <string name="apply">Apply</string>
+    <string name="proxy_title">Proxy</string>
+    <string name="proxy_enable">Use proxy for SoundCloud and audio</string>
+    <string name="proxy_hint">socks5h://host:port or http://host:port. The sign-in browser does not use the proxy.</string>
+    <string name="cache_title">Audio cache</string>
+    <string name="cache_size">Used: %1$.1f MB (limit 512 MB)</string>
+    <string name="cache_clear">Clear cache</string>
+    <string name="about_title">About</string>
+    <string name="about_text">Butter SoundCloud for Android. Unofficial client, not affiliated with SoundCloud.</string>
+    <string name="open_github">GitHub</string>
+
+    <string name="login_title">SoundCloud sign-in</string>
+    <string name="login_success">Signed in as %1$s</string>
+    <string name="login_failed">Sign-in failed: %1$s</string>
+    <string name="done">Done</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="back">Back</string>
+    <string name="profile_likes">Likes: %1$d</string>
+    <string name="profile_playlists">Liked playlists: %1$d</string>
+    <string name="profile_public">Public profile (guest mode)</string>
+</resources>

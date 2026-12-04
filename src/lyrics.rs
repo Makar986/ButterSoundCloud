@@ -53,15 +53,12 @@ impl LyricsData {
     }
 
     fn disk_path(track_id: &str) -> std::path::PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
         // Очистим track_id от небезопасных символов в имени файла
         let safe_id: String = track_id
             .chars()
             .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        std::path::PathBuf::from(home)
-            .join(".config")
-            .join("butter_soundcloud")
+        crate::paths::config_dir()
             .join("lyrics_cache")
             .join(format!("{}.json", safe_id))
     }
@@ -248,7 +245,7 @@ pub fn parse_plain(content: &str) -> Vec<LyricLine> {
 }
 
 const LRCLIB_BASE_URL: &str = "https://lrclib.net/api";
-const USER_AGENT: &str = "ButterSoundCloud/0.1.0 (https://github.com/makar/BetterDotifyForLinux)";
+const USER_AGENT: &str = "ButterSoundCloud/0.1.0 (https://github.com/Makar986/ButterSoundCloud)";
 
 pub async fn fetch_lyrics(
     raw_title: &str,
@@ -503,23 +500,12 @@ pub fn process_lrc_item_variant(item: &LrcLibResponse, fallback_title: &str, fal
 }
 
 pub fn get_whisper_bin_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    std::path::PathBuf::from(home)
-        .join(".local")
-        .join("share")
-        .join("butter_soundcloud")
-        .join("whisper")
-        .join("whisper-cli")
+    let bin = if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" };
+    crate::paths::data_dir().join("whisper").join(bin)
 }
 
 pub fn get_whisper_model_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    std::path::PathBuf::from(home)
-        .join(".local")
-        .join("share")
-        .join("butter_soundcloud")
-        .join("whisper")
-        .join("ggml-tiny.bin")
+    crate::paths::data_dir().join("whisper").join("ggml-tiny.bin")
 }
 
 pub async fn generate_ai_lyrics(
@@ -560,7 +546,10 @@ pub async fn generate_ai_lyrics(
 
     println!("[AI LYRICS] Запуск локального распознавания Whisper на {:?}", audio_path);
 
-    let output = tokio::process::Command::new(&whisper_bin)
+    let mut cmd = tokio::process::Command::new(&whisper_bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let output = cmd
         .env("LD_LIBRARY_PATH", whisper_dir)
         .arg("-m")
         .arg(&model_path)

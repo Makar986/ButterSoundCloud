@@ -117,7 +117,7 @@ impl SoundCloudClient {
             }
         }
         let client = builder
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0")
+            .user_agent(crate::paths::default_user_agent())
             .build()
             .map_err(|e| e.to_string())?;
 
@@ -195,9 +195,10 @@ impl SoundCloudClient {
     }
 
     pub fn extract_browser_session() -> BrowserAuthSession {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = crate::paths::home_dir();
         
-        let gecko_candidates = vec![
+        #[allow(unused_mut)]
+        let mut gecko_candidates = vec![
             ("Floorp", PathBuf::from(&home).join(".floorp")),
             ("Floorp (Flatpak)", PathBuf::from(&home).join(".var/app/one.ablaze.floorp/.floorp")),
             ("Firefox", PathBuf::from(&home).join(".mozilla/firefox")),
@@ -210,6 +211,20 @@ impl SoundCloudClient {
             ("Waterfox", PathBuf::from(&home).join(".waterfox")),
         ];
 
+        // Windows: профили Firefox-подобных браузеров лежат в %APPDATA%\<Browser>\Profiles.
+        // Chromium-браузеры на Windows шифруют cookie (DPAPI / App-Bound Encryption),
+        // поэтому для них остаётся ручной ввод OAuth-токена.
+        #[cfg(windows)]
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            gecko_candidates.extend([
+                ("Firefox", appdata.join("Mozilla").join("Firefox").join("Profiles")),
+                ("Floorp", appdata.join("Floorp").join("Profiles")),
+                ("LibreWolf", appdata.join("librewolf").join("Profiles")),
+                ("Zen Browser", appdata.join("zen").join("Profiles")),
+                ("Waterfox", appdata.join("Waterfox").join("Profiles")),
+            ]);
+        }
+
         let mut best_session: Option<BrowserAuthSession> = None;
 
         for (name, b_dir) in gecko_candidates {
@@ -221,9 +236,9 @@ impl SoundCloudClient {
 
                     if cookie_file.exists() {
                         let detected_ver = Self::detect_firefox_version(&entry.path()).unwrap_or_else(|| "153.0".to_string());
-                        let browser_ua = format!("Mozilla/5.0 (X11; Linux x86_64; rv:{}) Gecko/20100101 Firefox/{}", detected_ver, detected_ver);
+                        let browser_ua = crate::paths::firefox_user_agent(&detected_ver);
 
-                        let temp_dir = std::env::temp_dir().join(format!("betterdotify_auth_gecko_{}_{}", std::process::id(), rand_suffix()));
+                        let temp_dir = std::env::temp_dir().join(format!("butter_soundcloud_auth_gecko_{}_{}", std::process::id(), rand_suffix()));
                         let _ = std::fs::create_dir_all(&temp_dir);
                         let temp_cookie = temp_dir.join("cookies.sqlite");
                         let temp_wal = temp_dir.join("cookies.sqlite-wal");
@@ -328,7 +343,7 @@ impl SoundCloudClient {
 
                 for cookie_file in cookie_candidates {
                     if cookie_file.exists() {
-                        let temp_dir = std::env::temp_dir().join(format!("betterdotify_auth_chrome_{}_{}", std::process::id(), rand_suffix()));
+                        let temp_dir = std::env::temp_dir().join(format!("butter_soundcloud_auth_chrome_{}_{}", std::process::id(), rand_suffix()));
                         let _ = std::fs::create_dir_all(&temp_dir);
                         let temp_cookie = temp_dir.join("Cookies");
                         let _ = std::fs::copy(&cookie_file, &temp_cookie);
@@ -424,7 +439,7 @@ impl SoundCloudClient {
             }
         }
         builder
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0")
+            .user_agent(crate::paths::default_user_agent())
             .build()
             .map_err(|e| format!("HTTP Client Error: {}", e))
     }
@@ -675,7 +690,7 @@ impl SoundCloudClient {
         let user_agent = if !session.user_agent.is_empty() {
             session.user_agent
         } else {
-            "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0".to_string()
+            crate::paths::default_user_agent()
         };
 
         println!("[SOUNDCLOUD API] Отправка лайка на SoundCloud: PUT {} (DataDome: {})", url, session.has_datadome);
@@ -758,7 +773,7 @@ impl SoundCloudClient {
         let user_agent = if !session.user_agent.is_empty() {
             session.user_agent
         } else {
-            "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0".to_string()
+            crate::paths::default_user_agent()
         };
 
         println!("[SOUNDCLOUD API] Удаление лайка с SoundCloud: DELETE {} (DataDome: {})", url, session.has_datadome);

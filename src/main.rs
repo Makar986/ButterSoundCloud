@@ -1,4 +1,7 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
+mod paths;
 mod soundcloud;
 mod audio_cache;
 mod config;
@@ -21,7 +24,7 @@ use std::time::{Duration, Instant};
 pub fn main() -> iced::Result {
     env_logger::init();
     println!("============================================================");
-    println!("🧈 [Butter SoundCloud] Native Linux Player");
+    println!("🧈 [Butter SoundCloud] Native Desktop Player");
     println!("🌐 [SoundCloud Native Sync & High-Speed Audio Caching]");
     println!("============================================================");
     
@@ -595,7 +598,7 @@ impl App {
             Message::OpenPermalink(url) => {
                 self.context_menu = None;
                 println!("[BROWSER OPEN] Открытие ссылки: {}", url);
-                let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                paths::open_url(&url);
             }
             Message::CursorMoved(pos) => {
                 self.cursor_pos = pos;
@@ -2983,7 +2986,9 @@ async fn download_hls_via_ffmpeg(
     let mut cmd = tokio::process::Command::new("ffmpeg");
     cmd.arg("-y")
        .arg("-v").arg("error")
-       .arg("-headers").arg("User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0\r\n");
+       .arg("-headers").arg(format!("User-Agent: {}\r\n", paths::default_user_agent()));
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: не показывать консоль ffmpeg
 
     if let Some(ref p) = proxy_url {
         let p = p.trim();
@@ -3048,7 +3053,7 @@ async fn download_audio_bytes(
     
     let client = builder.build().map_err(|e| format!("Client build error: {}", e))?;
     let start = Instant::now();
-    let resp = client.get(&url).header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0").send().await.map_err(|e| format!("Stream network error: {}", e))?;
+    let resp = client.get(&url).header("User-Agent", paths::default_user_agent()).send().await.map_err(|e| format!("Stream network error: {}", e))?;
     
     println!("[STREAM RESPONSE] HTTP Status: {} (за {:?})", resp.status(), start.elapsed());
     

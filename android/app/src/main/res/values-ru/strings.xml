@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_search">Поиск</string>
+    <string name="tab_playlists">Плейлисты</string>
+    <string name="tab_likes">Лайки</string>
+    <string name="tab_profile">Профиль</string>
+    <string name="tab_settings">Настройки</string>
+
+    <string name="search_hint">Треки, артисты, альбомы…</string>
+    <string name="search_empty">Найдите, что послушать</string>
+    <string name="nothing_found">Ничего не найдено</string>
+    <string name="error_fmt">Ошибка: %1$s</string>
+    <string name="retry">Повторить</string>
+    <string name="preview_badge">превью 30с</string>
+    <string name="need_account">Войдите или укажите публичный профиль в Настройках</string>
+    <string name="go_to_settings">Открыть Настройки</string>
+    <string name="likes_empty">Нет лайкнутых треков</string>
+    <string name="playlists_empty">Нет плейлистов</string>
+    <string name="tracks_count">Треков: %1$d</string>
+    <string name="play_all">Слушать</string>
+    <string name="shuffle_play">Вперемешку</string>
+    <string name="filter_hint">Фильтр…</string>
+    <string name="sort">Сортировка</string>
+    <string name="sort_default">По дате</string>
+    <string name="sort_title">По названию</string>
+    <string name="sort_artist">По артисту</string>
+    <string name="sort_duration">По длительности</string>
+
+    <string name="menu_play_next">Играть следующим</string>
+    <string name="menu_add_queue">В очередь</string>
+    <string name="menu_like">Лайкнуть</string>
+    <string name="menu_unlike">Убрать лайк</string>
+    <string name="menu_open_sc">Открыть на SoundCloud</string>
+    <string name="menu_share">Поделиться ссылкой</string>
+    <string name="liked_ok">Добавлено в лайки</string>
+    <string name="unliked_ok">Убрано из лайков</string>
+    <string name="like_needs_login">Для лайков нужно войти (Настройки → Аккаунт)</string>
+    <string name="datadome_blocked">Антибот SoundCloud (DataDome) заблокировал запрос. Откройте Настройки → Обновить сессию и пройдите проверку.</string>
+    <string name="added_to_queue">Добавлено в очередь</string>
+    <string name="playback_error">Ошибка воспроизведения: %1$s</string>
+
+    <string name="now_playing">Сейчас играет</string>
+    <string name="lyrics">Текст</string>
+    <string name="queue">Очередь</string>
+    <string name="lyrics_loading">Ищем текст на LRCLIB…</string>
+    <string name="lyrics_not_found">Текст не найден</string>
+    <string name="lyrics_variant">Вариант %1$d/%2$d</string>
+    <string name="lyrics_next_variant">Другой вариант</string>
+    <string name="lyrics_import">Импорт .lrc/.txt</string>
+    <string name="lyrics_search">Найти</string>
+    <string name="lyrics_unsynced">Текст без синхронизации</string>
+
+    <string name="account">Аккаунт</string>
+    <string name="login_webview">Войти в SoundCloud</string>
+    <string name="login_hint">Вход выполняется во встроенном браузере. Email + пароль работают. Google блокирует свой вход во встроенных браузерах — если аккаунт привязан к Google, задайте для него пароль на soundcloud.com (Settings → Account) или вставьте токен вручную.</string>
+    <string name="paste_token">Вставить OAuth-токен</string>
+    <string name="token_hint">На ПК: Butter SoundCloud → Настройки → OAuth токен, либо cookie `oauth_token` сайта soundcloud.com в браузере (DevTools → Хранилище → Cookies).</string>
+    <string name="token_field">oauth_token (2-xxxxxx-…)</string>
+    <string name="logout">Выйти</string>
+    <string name="logged_in_as">Вы вошли как %1$s</string>
+    <string name="not_logged_in">Вход не выполнен</string>
+    <string name="refresh_session">Обновить сессию (капча)</string>
+    <string name="refresh_session_hint">Открывает soundcloud.com во встроенном браузере, чтобы обновить антибот-cookie, нужные для лайков.</string>
+    <string name="guest_title">Публичный профиль (без входа)</string>
+    <string name="guest_hint">Лайки и плейлисты публичного профиля можно смотреть без входа. Укажите ссылку на профиль, никнейм или числовой ID.</string>
+    <string name="guest_field">soundcloud.com/username</string>
+    <string name="apply">Применить</string>
+    <string name="proxy_title">Прокси</string>
+    <string name="proxy_enable">Использовать прокси для SoundCloud и аудио</string>
+    <string name="proxy_hint">socks5h://host:port или http://host:port. Браузер входа прокси не использует.</string>
+    <string name="cache_title">Кэш аудио</string>
+    <string name="cache_size">Занято: %1$.1f МБ (лимит 512 МБ)</string>
+    <string name="cache_clear">Очистить кэш</string>
+    <string name="about_title">О приложении</string>
+    <string name="about_text">Butter SoundCloud для Android. Неофициальный клиент, не связан с SoundCloud.</string>
+    <string name="open_github">GitHub</string>
+
+    <string name="login_title">Вход в SoundCloud</string>
+    <string name="login_success">Вы вошли как %1$s</string>
+    <string name="login_failed">Не удалось войти: %1$s</string>
+    <string name="done">Готово</string>
+    <string name="cancel">Отмена</string>
+    <string name="save">Сохранить</string>
+    <string name="back">Назад</string>
+    <string name="profile_likes">Лайков: %1$d</string>
+    <string name="profile_playlists">Лайкнутых плейлистов: %1$d</string>
+    <string name="profile_public">Публичный профиль (гостевой режим)</string>
+</resources>

@@ -26,9 +26,20 @@ pub struct SoundCloudTrack {
     pub permalink_url: Option<String>,
     #[serde(default)]
     pub track_authorization: Option<String>,
+    /// ID автора (uploader) — для страницы профиля автора.
+    #[serde(default)]
+    pub user_id: Option<u64>,
+    /// Аватар автора — SoundCloud показывает его, когда у трека нет своей обложки.
+    #[serde(default)]
+    pub user_avatar_url: Option<String>,
 }
 
 impl SoundCloudTrack {
+    /// Обложка для отображения: своя или аватар автора.
+    pub fn display_artwork(&self) -> Option<&str> {
+        self.artwork_url.as_deref().or(self.user_avatar_url.as_deref())
+    }
+
     pub fn is_region_restricted(&self) -> bool {
         self.is_snipped
             || self.policy.as_deref() == Some("SNIP")
@@ -58,6 +69,16 @@ pub struct SoundCloudUserProfile {
     pub avatar_url: Option<String>,
     pub likes_count: usize,
     pub playlist_likes_count: usize,
+    #[serde(default)]
+    pub followers_count: usize,
+    #[serde(default)]
+    pub track_count: usize,
+    #[serde(default)]
+    pub permalink_url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub city: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -483,6 +504,11 @@ impl SoundCloudClient {
         let avatar_url = json.get("avatar_url").and_then(|a| a.as_str()).map(|s| s.to_string());
         let likes_count = json.get("likes_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let playlist_likes_count = json.get("playlist_likes_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let followers_count = json.get("followers_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let track_count = json.get("track_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let permalink_url = json.get("permalink_url").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let description = json.get("description").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let city = json.get("city").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
         println!("[SOUNDCLOUD USER] Успешно загружен профиль: {} (ID: {}, Лайков: {}, Плейлистов: {})", username, id, likes_count, playlist_likes_count);
         Ok(SoundCloudUserProfile {
@@ -492,6 +518,11 @@ impl SoundCloudClient {
             avatar_url,
             likes_count,
             playlist_likes_count,
+            followers_count,
+            track_count,
+            permalink_url,
+            description,
+            city,
         })
     }
 
@@ -516,69 +547,75 @@ impl SoundCloudClient {
 
     pub async fn fetch_user_playlists(&self, user_id: &str, proxy: Option<String>) -> Result<Vec<SoundCloudPlaylist>, String> {
         let client = self.build_http_client(proxy.clone())?;
-        let mut all_playlists = Vec::new();
+        let mut all_playlists: Vec<SoundCloudPlaylist> = Vec::new();
 
-        let client_id = self.get_client_id().await;
-        let mut next_url = Some(format!("https://api-v2.soundcloud.com/users/{}/playlist_likes?client_id={}&limit=50", user_id, client_id));
+        let liked = self
+            .fetch_collection(&client, &format!("https://api-v2.soundcloud.com/users/{}/playlist_likes?limit=50", user_id), proxy.clone(), "playlist_likes")
+            .await;
+        let created = self
+            .fetch_collection(&client, &format!("https://api-v2.soundcloud.com/users/{}/playlists?limit=50", user_id), proxy.clone(), "playlists")
+            .await;
 
-        while let Some(url) = next_url.take() {
-            println!("[SOUNDCLOUD PLAYLISTS] Запрос playlist_likes: {}", url);
-            if let Ok(resp) = client.get(&url).send().await {
-                if resp.status().is_success() {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        if let Some(col) = json.get("collection").and_then(|c| c.as_array()) {
-                            for item in col {
-                                let pl_obj = item.get("playlist").unwrap_or(item);
-                                if let Some(pl) = Self::parse_playlist_value(pl_obj) {
-                                    if !all_playlists.iter().any(|p: &SoundCloudPlaylist| p.id == pl.id) {
-                                        all_playlists.push(pl);
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(next) = json.get("next_href").and_then(|n| n.as_str()) {
-                            let full_next = if !next.contains("client_id=") {
-                                format!("{}&client_id={}", next, client_id)
-                            } else {
-                                next.to_string()
-                            };
-                            next_url = Some(full_next);
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut next_created = Some(format!("https://api-v2.soundcloud.com/users/{}/playlists?client_id={}&limit=50", user_id, client_id));
-        while let Some(url) = next_created.take() {
-            println!("[SOUNDCLOUD PLAYLISTS] Запрос созданных плейлистов: {}", url);
-            if let Ok(resp) = client.get(&url).send().await {
-                if resp.status().is_success() {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        if let Some(col) = json.get("collection").and_then(|c| c.as_array()) {
-                            for item in col {
-                                if let Some(pl) = Self::parse_playlist_value(item) {
-                                    if !all_playlists.iter().any(|p: &SoundCloudPlaylist| p.id == pl.id) {
-                                        all_playlists.push(pl);
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(next) = json.get("next_href").and_then(|n| n.as_str()) {
-                            let full_next = if !next.contains("client_id=") {
-                                format!("{}&client_id={}", next, client_id)
-                            } else {
-                                next.to_string()
-                            };
-                            next_created = Some(full_next);
-                        }
-                    }
+        for item in liked.iter().map(|i| i.get("playlist").unwrap_or(i)).chain(created.iter()) {
+            if let Some(pl) = Self::parse_playlist_value(item) {
+                if !all_playlists.iter().any(|p| p.id == pl.id) {
+                    all_playlists.push(pl);
                 }
             }
         }
 
         println!("[SOUNDCLOUD PLAYLISTS] Всего загружено плейлистов: {}", all_playlists.len());
         Ok(all_playlists)
+    }
+
+    /// Все элементы `collection` постранично (до 20 страниц), с одним обновлением client_id при 401.
+    async fn fetch_collection(&self, client: &Client, base_url: &str, proxy: Option<String>, label: &str) -> Vec<serde_json::Value> {
+        let mut client_id = self.get_client_id().await;
+        let with_cid = |url: &str, cid: &str| {
+            if url.contains("client_id=") { url.to_string() } else { format!("{}&client_id={}", url, cid) }
+        };
+        let mut url = with_cid(base_url, &client_id);
+        let mut items = Vec::new();
+        let mut refreshed = false;
+
+        for _ in 0..20 {
+            println!("[SOUNDCLOUD PLAYLISTS] Запрос {}: {}", label, url);
+            let resp = match client.get(&url).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("[SOUNDCLOUD PLAYLISTS] {}: ошибка запроса: {}", label, e);
+                    break;
+                }
+            };
+            if resp.status().as_u16() == 401 && !refreshed {
+                refreshed = true;
+                println!("[SOUNDCLOUD PLAYLISTS] 401 на {}, обновляем client_id...", label);
+                match self.refresh_client_id(proxy.clone()).await {
+                    Ok(cid) => {
+                        client_id = cid;
+                        url = with_cid(base_url, &client_id);
+                        continue;
+                    }
+                    Err(e) => {
+                        eprintln!("[SOUNDCLOUD PLAYLISTS] Не удалось обновить client_id: {}", e);
+                        break;
+                    }
+                }
+            }
+            if !resp.status().is_success() {
+                eprintln!("[SOUNDCLOUD PLAYLISTS] {}: HTTP {}", label, resp.status());
+                break;
+            }
+            let Ok(json) = resp.json::<serde_json::Value>().await else { break };
+            let page = json.get("collection").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+            let empty = page.is_empty();
+            items.extend(page);
+            match json.get("next_href").and_then(|n| n.as_str()) {
+                Some(next) if !empty => url = with_cid(next, &client_id),
+                _ => break,
+            }
+        }
+        items
     }
 
     pub async fn fetch_user_likes(&self, user_id: &str, proxy: Option<String>) -> Result<Vec<SoundCloudTrack>, String> {
@@ -639,6 +676,53 @@ impl SoundCloudClient {
         }
 
         println!("[SOUNDCLOUD LIKES] ✔ Полная загрузка завершена: {} избранных треков (страниц: {})", all_tracks.len(), page_count);
+        Ok(all_tracks)
+    }
+
+    /// Треки, загруженные пользователем (страница автора).
+    pub async fn fetch_user_tracks(&self, user_id: u64, proxy: Option<String>) -> Result<Vec<SoundCloudTrack>, String> {
+        let client = self.build_http_client(proxy.clone())?;
+        let mut client_id = self.get_client_id().await;
+        let make_url = |cid: &str| format!("https://api-v2.soundcloud.com/users/{}/tracks?client_id={}&limit=50&linked_partitioning=1", user_id, cid);
+        let mut url = make_url(&client_id);
+        let mut all_tracks: Vec<SoundCloudTrack> = Vec::new();
+        let mut retried = false;
+
+        for _page in 0..10 {
+            let resp = client.get(&url).send().await.map_err(|e| format!("User tracks request error: {}", e))?;
+            if resp.status().as_u16() == 401 && !retried {
+                retried = true;
+                client_id = self.refresh_client_id(proxy.clone()).await?;
+                url = make_url(&client_id);
+                continue;
+            }
+            if !resp.status().is_success() {
+                if all_tracks.is_empty() {
+                    return Err(format!("SoundCloud user tracks error: HTTP {}", resp.status()));
+                }
+                break;
+            }
+            let json: serde_json::Value = resp.json().await.map_err(|e| format!("User tracks JSON error: {}", e))?;
+            let mut added = 0;
+            if let Some(col) = json.get("collection").and_then(|c| c.as_array()) {
+                for item in col {
+                    if let Some(t) = Self::parse_track_value(item) {
+                        if !all_tracks.iter().any(|e| e.id == t.id) {
+                            all_tracks.push(t);
+                            added += 1;
+                        }
+                    }
+                }
+            }
+            match json.get("next_href").and_then(|n| n.as_str()) {
+                Some(next) if added > 0 => {
+                    url = if next.contains("client_id=") { next.to_string() } else { format!("{}&client_id={}", next, client_id) };
+                }
+                _ => break,
+            }
+        }
+
+        println!("[SOUNDCLOUD USER] Загружено {} треков автора #{}", all_tracks.len(), user_id);
         Ok(all_tracks)
     }
 
@@ -1018,6 +1102,13 @@ impl SoundCloudClient {
         let artwork_url = item.get("artwork_url").and_then(|a| a.as_str()).map(|s| s.to_string());
         let permalink_url = item.get("permalink_url").and_then(|p| p.as_str()).map(|s| s.to_string());
         let track_authorization = item.get("track_authorization").and_then(|ta| ta.as_str()).map(|s| s.to_string());
+        let user_id = item.get("user").and_then(|u| u.get("id")).and_then(|v| v.as_u64());
+        let user_avatar_url = item
+            .get("user")
+            .and_then(|u| u.get("avatar_url"))
+            .and_then(|a| a.as_str())
+            .filter(|a| !a.contains("default_avatar"))
+            .map(|s| s.to_string());
 
         let mut best_transcoding: Option<(i32, String, bool)> = None;
 
@@ -1090,6 +1181,8 @@ impl SoundCloudClient {
             artwork_url,
             permalink_url,
             track_authorization,
+            user_id,
+            user_avatar_url,
         })
     }
 
@@ -1173,6 +1266,8 @@ mod tests {
             artwork_url: None,
             permalink_url: None,
             track_authorization: None,
+            user_id: None,
+            user_avatar_url: None,
         };
         assert!(restricted.is_region_restricted());
 
@@ -1188,6 +1283,8 @@ mod tests {
             artwork_url: None,
             permalink_url: None,
             track_authorization: None,
+            user_id: None,
+            user_avatar_url: None,
         };
         assert!(!normal.is_region_restricted());
     }

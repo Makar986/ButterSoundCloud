@@ -40,17 +40,6 @@ impl RepeatMode {
             RepeatMode::One => RepeatMode::Off,
         }
     }
-
-    pub fn label(self, lang: AppLanguage) -> &'static str {
-        match (self, lang) {
-            (RepeatMode::Off, AppLanguage::Russian) => "🔁 Выкл",
-            (RepeatMode::Off, AppLanguage::English) => "🔁 Off",
-            (RepeatMode::All, AppLanguage::Russian) => "🔁 Все (Очередь)",
-            (RepeatMode::All, AppLanguage::English) => "🔁 All (Queue)",
-            (RepeatMode::One, AppLanguage::Russian) => "🔂 1 трек",
-            (RepeatMode::One, AppLanguage::English) => "🔂 1 Track",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
